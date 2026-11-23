@@ -54,7 +54,7 @@ struct ToolCard: View {
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(10)
-                            .background(RoundedRectangle(cornerRadius: 8).fill(Theme.bg))
+                            .background(RoundedRectangle(cornerRadius: 8).fill(Theme.well))
                         if lines.count > 30 && !showAll {
                             Button("Show all \(lines.count) lines") { showAll = true }
                                 .buttonStyle(.plain)
@@ -107,7 +107,7 @@ struct DiffView: View {
             }
             .padding(.vertical, 6)
         }
-        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.bg))
+        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.well))
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.border))
     }
     private func line(_ sign: String, _ s: String, _ c: Color) -> some View {

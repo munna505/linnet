@@ -273,7 +273,7 @@ struct CodeBlock: View {
                     .fixedSize(horizontal: true, vertical: true)
             }
         }
-        .background(Theme.surface)
+        .background(Theme.well)
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.border))
     }

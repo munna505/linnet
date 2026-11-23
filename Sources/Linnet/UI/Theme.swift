@@ -1,14 +1,15 @@
 import SwiftUI
 
 enum Theme {
-    static let bg = Color(hex: 0x000000)
-    static let sidebar = Color(hex: 0x07080B)
-    static let surface = Color(hex: 0x0D0F14)
-    static let surface2 = Color(hex: 0x141720)
-    static let border = Color(hex: 0x1E222D)
+    static let bg = Color(hex: 0x292929)
+    static let sidebar = Color(hex: 0x1F1F1F)
+    static let surface = Color(hex: 0x333333)
+    static let surface2 = Color(hex: 0x404040)
+    static let well = Color(hex: 0x232323)      // code/output wells inside cards
+    static let border = Color(hex: 0x484848)
     static let text = Color(hex: 0xC6CCDC)
-    static let dim = Color(hex: 0x6E7587)
-    static let faint = Color(hex: 0x3A3F4C)
+    static let dim = Color(hex: 0x9EA3AE)
+    static let faint = Color(hex: 0x6E727A)
     static let accent = Color(hex: 0xE08A6C)     // warm coral
     static let accent2 = Color(hex: 0xF2B880)    // amber
     static let user = Color(hex: 0x8FB4FF)       // soft blue

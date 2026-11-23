@@ -33,7 +33,9 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSPrincipalClass</key><string>NSApplication</string>
 </dict></plist>
 PLIST
-codesign --force --sign - "$APP" 2>/dev/null || true
+# Sign with a stable identity so macOS permissions (Screen Recording etc.) survive rebuilds.
+IDENT=$(security find-identity -v -p codesigning | grep -m1 "Apple Development" | awk '{print $2}')
+if [ -n "$IDENT" ]; then codesign --force --sign "$IDENT" "$APP"; else codesign --force --sign - "$APP"; fi
 if [ "$1" = "--install" ]; then
   rm -rf "/Applications/Linnet.app"; cp -R "$APP" /Applications/
   echo "Installed to /Applications/Linnet.app"
