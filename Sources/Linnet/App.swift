@@ -1,0 +1,235 @@
+import SwiftUI
+import AppKit
+import UniformTypeIdentifiers
+
+@main
+struct LinnetApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
+    @State private var app = AppModel()
+
+    init() { SelfTest.runIfRequested() }
+
+    var body: some Scene {
+        WindowGroup("Claude") {
+            RootView(app: app)
+                .onAppear { delegate.app = app }
+                .preferredColorScheme(.dark)
+                .frame(minWidth: 820, minHeight: 520)
+        }
+        .windowStyle(.hiddenTitleBar)
+        .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("New Session") { app.newSession() }.keyboardShortcut("n")
+                Button("New Session in Folder…") { app.newSessionPickingFolder() }.keyboardShortcut("n", modifiers: [.command, .shift])
+            }
+            CommandMenu("Session") {
+                Button("Interrupt") { app.selected?.interrupt() }.keyboardShortcut(".", modifiers: .command)
+                Divider()
+                ForEach(ModelOption.all) { m in
+                    Button("Use \(m.label)") { app.selected?.setModel(m.id) }
+                }
+                Divider()
+                Button("Cycle Permission Mode") {
+                    guard let s = app.selected else { return }
+                    let all = PermissionMode.allCases.filter { $0 != .bypassPermissions }
+                    let i = all.firstIndex(of: s.permissionMode) ?? 0
+                    s.setPermissionMode(all[(i + 1) % all.count])
+                }.keyboardShortcut(.tab, modifiers: .shift)
+                Divider()
+                Button("Close Session") { if let id = app.selectedID { app.close(id) } }.keyboardShortcut("w", modifiers: [.command, .shift])
+            }
+            CommandGroup(after: .toolbar) {
+                Button("Bigger Text") { bump(1) }.keyboardShortcut("+")
+                Button("Smaller Text") { bump(-1) }.keyboardShortcut("-")
+            }
+        }
+    }
+
+    private func bump(_ d: Double) {
+        let v = min(24, max(11, Theme.baseSize + d))
+        UserDefaults.standard.set(v, forKey: "fontSize")
+        app.fontTick += 1
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    var app: AppModel?
+    private var pasteMonitor: Any?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+        // ⌘V with an image on the clipboard attaches it instead of pasting into the text box.
+        pasteMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
+            guard e.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+                  e.charactersIgnoringModifiers == "v",
+                  let composer = self?.app?.composer else { return e }
+            let pb = NSPasteboard.general
+            if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingContentsConformToTypes: [UTType.image.identifier]]) as? [URL], !urls.isEmpty {
+                composer.add(urls: urls); return nil
+            }
+            if pb.string(forType: .string) == nil, let imgs = pb.readObjects(forClasses: [NSImage.self]) as? [NSImage], !imgs.isEmpty {
+                composer.add(images: imgs); return nil
+            }
+            return e
+        }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationWillTerminate(_ notification: Notification) { app?.shutdownAll() }
+}
+
+struct RootView: View {
+    @Bindable var app: AppModel
+    @State private var dropping = false
+
+    var body: some View {
+        NavigationSplitView {
+            Sidebar(app: app)
+                .navigationSplitViewColumnWidth(min: 220, ideal: 270, max: 380)
+        } detail: {
+            ZStack {
+                Theme.bg.ignoresSafeArea()
+                if let s = app.selected {
+                    SessionView(session: s, composer: app.composer(for: s.id))
+                        .id(s.id)
+                        .transition(.opacity)
+                } else {
+                    Welcome(app: app)
+                }
+                if dropping {
+                    RoundedRectangle(cornerRadius: 18)
+                        .strokeBorder(style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
+                        .foregroundStyle(Theme.accent)
+                        .background(RoundedRectangle(cornerRadius: 18).fill(Theme.accent.opacity(0.06)))
+                        .overlay {
+                            VStack(spacing: 10) {
+                                Image(systemName: "photo.on.rectangle.angled").font(.system(size: 34))
+                                Text("Drop images to attach").font(Theme.font(Theme.baseSize))
+                            }
+                            .foregroundStyle(Theme.accent)
+                        }
+                        .padding(14)
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
+                }
+            }
+            .animation(.easeOut(duration: 0.15), value: dropping)
+            .animation(.easeOut(duration: 0.18), value: app.selectedID)
+            .onDrop(of: [.fileURL, .image], isTargeted: $dropping) { providers in
+                handleDrop(providers); return true
+            }
+        }
+        .background(Theme.bg)
+        .tint(Theme.accent)
+        .id(app.fontTick)
+    }
+
+    private func handleDrop(_ providers: [NSItemProvider]) {
+        if app.selected == nil { app.newSession() }
+        guard let id = app.selectedID else { return }
+        let composer = app.composer(for: id)
+        for p in providers {
+            if p.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                _ = p.loadObject(ofClass: URL.self) { url, _ in
+                    guard let url else { return }
+                    DispatchQueue.main.async {
+                        if let a = Attachment.from(fileURL: url) {
+                            composer.attachments.append(a)
+                        } else {
+                            // Non-image file: insert its path, like the terminal does.
+                            composer.text += (composer.text.isEmpty ? "" : " ") + url.path
+                        }
+                    }
+                }
+            } else if p.canLoadObject(ofClass: NSImage.self) {
+                _ = p.loadObject(ofClass: NSImage.self) { img, _ in
+                    guard let img = img as? NSImage else { return }
+                    DispatchQueue.main.async { composer.add(images: [img]) }
+                }
+            }
+        }
+    }
+}
+
+struct SessionView: View {
+    @Bindable var session: LiveSession
+    let composer: ComposerState
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Header(session: session)
+            TranscriptView(session: session)
+            Composer(session: session, state: composer)
+                .padding(.horizontal, 24)
+                .padding(.bottom, 16)
+                .padding(.top, 6)
+                .frame(maxWidth: 920)
+        }
+        .background(Theme.bg)
+    }
+}
+
+struct Header: View {
+    let session: LiveSession
+    var body: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(session.title)
+                    .font(Theme.bold(Theme.baseSize - 1))
+                    .foregroundStyle(Color.white)
+                    .lineLimit(1)
+                Text(session.cwd.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
+                    .font(Theme.font(Theme.baseSize - 4))
+                    .foregroundStyle(Theme.faint)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+            }
+            Spacer()
+            if session.costUSD > 0 {
+                Text(String(format: "$%.2f", session.costUSD))
+                    .font(Theme.font(Theme.baseSize - 4))
+                    .foregroundStyle(Theme.faint)
+                    .help("API-equivalent cost of this session (you're on a subscription)")
+            }
+            Button { NSWorkspace.shared.open(URL(fileURLWithPath: session.cwd)) } label: {
+                Image(systemName: "folder").font(.system(size: 12)).foregroundStyle(Theme.dim).padding(6).hoverHighlight(radius: 6)
+            }
+            .buttonStyle(.plain).help("Open folder")
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 10)
+        .overlay(alignment: .bottom) { Rectangle().fill(Theme.border.opacity(0.6)).frame(height: 1) }
+    }
+}
+
+struct Welcome: View {
+    let app: AppModel
+    var body: some View {
+        VStack(spacing: 18) {
+            BloomSpinner(size: 56)
+            Text("Claude").font(Theme.bold(28)).foregroundStyle(Color.white)
+            Text("Pick a session on the left, or start a new one.")
+                .font(Theme.font(Theme.baseSize)).foregroundStyle(Theme.dim)
+            HStack(spacing: 12) {
+                Button { app.newSession() } label: {
+                    Text("New session  ⌘N").font(Theme.bold(Theme.baseSize - 1))
+                        .foregroundStyle(Color.black)
+                        .padding(.horizontal, 18).padding(.vertical, 10)
+                        .background(Capsule().fill(LinearGradient(colors: [Theme.accent, Theme.accent2], startPoint: .leading, endPoint: .trailing)))
+                }
+                .buttonStyle(.plain)
+                Button { app.newSessionPickingFolder() } label: {
+                    Text("Choose folder…").font(Theme.font(Theme.baseSize - 1))
+                        .foregroundStyle(Theme.text)
+                        .padding(.horizontal, 18).padding(.vertical, 10)
+                        .background(Capsule().fill(Theme.surface2))
+                        .overlay(Capsule().stroke(Theme.border))
+                }
+                .buttonStyle(.plain)
+            }
+            Text(app.lastFolder.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
+                .font(Theme.font(Theme.baseSize - 3)).foregroundStyle(Theme.faint)
+        }
+    }
+}

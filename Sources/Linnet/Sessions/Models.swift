@@ -1,0 +1,159 @@
+import Foundation
+import AppKit
+import Observation
+
+struct Attachment: Identifiable, Hashable {
+    let id = UUID()
+    let data: Data          // PNG/JPEG bytes
+    let mediaType: String
+    let thumbnail: NSImage
+
+    static func from(image: NSImage) -> Attachment? {
+        guard let tiff = image.tiffRepresentation,
+              let rep = NSBitmapImageRep(data: tiff) else { return nil }
+        // Downscale huge images; the API resizes anyway and big base64 is slow.
+        let maxSide: CGFloat = 2000
+        var target = rep
+        let w = CGFloat(rep.pixelsWide), h = CGFloat(rep.pixelsHigh)
+        if max(w, h) > maxSide {
+            let s = maxSide / max(w, h)
+            let nw = Int(w * s), nh = Int(h * s)
+            if let r = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: nw, pixelsHigh: nh, bitsPerSample: 8,
+                                        samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                        colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) {
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: r)
+                image.draw(in: NSRect(x: 0, y: 0, width: nw, height: nh))
+                NSGraphicsContext.restoreGraphicsState()
+                target = r
+            }
+        }
+        guard let png = target.representation(using: .png, properties: [:]) else { return nil }
+        return Attachment(data: png, mediaType: "image/png", thumbnail: image)
+    }
+
+    static func from(fileURL url: URL) -> Attachment? {
+        guard let img = NSImage(contentsOf: url) else { return nil }
+        return from(image: img)
+    }
+}
+
+@Observable
+final class ToolCall: Identifiable {
+    let id: String
+    let name: String
+    var input: JSON
+    var result: String?
+    var isError = false
+    let parentID: String?
+
+    init(id: String, name: String, input: JSON, parentID: String?) {
+        self.id = id; self.name = name; self.input = input; self.parentID = parentID
+    }
+
+    var summary: String {
+        func s(_ k: String) -> String? { input[k] as? String }
+        switch name {
+        case "Bash": return s("description") ?? s("command") ?? ""
+        case "Read", "Write", "Edit", "NotebookEdit":
+            return (s("file_path") ?? s("notebook_path")).map { ($0 as NSString).lastPathComponent } ?? ""
+        case "Grep", "Glob": return s("pattern") ?? ""
+        case "Agent", "Task": return s("description") ?? ""
+        case "WebFetch": return s("url") ?? ""
+        case "WebSearch": return s("query") ?? ""
+        case "Skill": return s("skill") ?? ""
+        case "TodoWrite": return "update todos"
+        default:
+            if name.hasPrefix("mcp__") { return s("action") ?? s("url") ?? s("query") ?? "" }
+            return input.values.compactMap { $0 as? String }.first.map { String($0.prefix(80)) } ?? ""
+        }
+    }
+
+    var displayName: String {
+        if name.hasPrefix("mcp__") {
+            let parts = name.split(separator: "_", omittingEmptySubsequences: true)
+            return parts.last.map(String.init) ?? name
+        }
+        return name
+    }
+
+    var icon: String {
+        switch name {
+        case "Bash": return "terminal"
+        case "Read": return "doc.text"
+        case "Write": return "square.and.pencil"
+        case "Edit", "NotebookEdit": return "pencil.line"
+        case "Grep", "Glob": return "magnifyingglass"
+        case "Agent", "Task": return "person.2"
+        case "WebFetch", "WebSearch": return "globe"
+        case "TodoWrite": return "checklist"
+        case "Skill": return "sparkles"
+        default: return name.contains("chrome") ? "safari" : "wrench.and.screwdriver"
+        }
+    }
+}
+
+enum ItemKind {
+    case user(text: String, images: [NSImage])
+    case text(String)
+    case thinking(String)
+    case tool(ToolCall)
+    case notice(String, isError: Bool)
+}
+
+struct ChatItem: Identifiable {
+    let id: String
+    var kind: ItemKind
+    var parentToolID: String? = nil
+}
+
+struct PermissionRequest: Identifiable {
+    let id: String          // request_id
+    let toolName: String
+    let input: JSON
+    let description: String
+    let suggestions: [Any]
+}
+
+struct RateWindow: Codable, Equatable {
+    var utilization: Double
+    var resetsAt: Double
+}
+
+struct ModelOption: Identifiable, Hashable {
+    let id: String
+    let label: String
+    static let all: [ModelOption] = [
+        .init(id: "claude-opus-5-5", label: "Opus 5.5"),
+        .init(id: "claude-sonnet-5-5", label: "Sonnet 5.5"),
+        .init(id: "claude-haiku-5-5", label: "Haiku 5.5"),
+        .init(id: "claude-fable-5-2", label: "Fable 5.2"),
+    ]
+    static func label(for id: String?) -> String {
+        guard let id else { return "Default" }
+        return all.first { id.hasPrefix($0.id) }?.label ?? id.replacingOccurrences(of: "claude-", with: "")
+    }
+}
+
+enum PermissionMode: String, CaseIterable, Identifiable {
+    case manual, acceptEdits, auto, plan, bypassPermissions
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .manual: return "Ask first"
+        case .acceptEdits: return "Accept edits"
+        case .auto: return "Auto"
+        case .plan: return "Plan"
+        case .bypassPermissions: return "Bypass"
+        }
+    }
+    var icon: String {
+        switch self {
+        case .manual: return "hand.raised"
+        case .acceptEdits: return "pencil.and.outline"
+        case .auto: return "bolt"
+        case .plan: return "list.bullet.clipboard"
+        case .bypassPermissions: return "exclamationmark.shield"
+        }
+    }
+}
