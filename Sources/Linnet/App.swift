@@ -204,7 +204,8 @@ struct RootView: View {
         .onAppear {
             if ProcessInfo.processInfo.environment["CN_SNAPSHOT_SESSION"] != nil {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                    if let m = app.index.sessions.first(where: { win.belongs($0.cwd) }) { win.select(m) }
+                    let want = ProcessInfo.processInfo.environment["CN_SNAPSHOT_SESSION"] ?? ""
+                    if let m = app.index.sessions.first(where: { $0.id == want }) ?? app.index.sessions.first(where: { win.belongs($0.cwd) }) { win.select(m) }
                 }
             }
         }
@@ -289,6 +290,15 @@ struct SessionView: View {
                 .frame(maxWidth: 920)
         }
         .background(Theme.bg, ignoresSafeAreaEdges: [])
+        .overlay(alignment: .bottom) {
+            // Debug: popovers don't show up in CN_SNAPSHOT renders, so draw the agent map inline.
+            if ProcessInfo.processInfo.environment["CN_SNAPSHOT_AGENTMAP"] != nil, !session.agents.isEmpty {
+                AgentMap(session: session).frame(width: 460)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.border))
+                    .padding(.bottom, 130)
+            }
+        }
     }
 }
 

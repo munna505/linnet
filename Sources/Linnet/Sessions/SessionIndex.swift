@@ -165,13 +165,15 @@ final class SessionIndex {
 
 /// Turns a session JSONL file into chat items.
 enum TranscriptLoader {
-    struct Loaded { var items: [ChatItem]; var model: String? }
+    struct Loaded { var items: [ChatItem]; var model: String?; var lastAPICall: Date? = nil; var cacheTTL: TimeInterval = 3600 }
 
     static func load(url: URL) -> Loaded {
         guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return Loaded(items: [], model: nil) }
         var items: [ChatItem] = []
         var tools: [String: ToolCall] = [:]
         var model: String?
+        var lastAPICall: Date?
+        var ttl: TimeInterval = 3600
         for line in data.split(separator: 0x0A) {
             guard let o = try? JSONSerialization.jsonObject(with: line) as? JSON else { continue }
             let type = o["type"] as? String
@@ -181,6 +183,11 @@ enum TranscriptLoader {
             let uid = o["uuid"] as? String ?? UUID().uuidString
             if type == "assistant" {
                 if let m = msg["model"] as? String, m.hasPrefix("claude") { model = m }
+                if let ts = o["timestamp"] as? String, let t = AgentFiles.iso.date(from: ts) { lastAPICall = t }
+                if let cc = (msg["usage"] as? JSON)?["cache_creation"] as? JSON {
+                    if (cc["ephemeral_1h_input_tokens"] as? Int ?? 0) > 0 { ttl = 3600 }
+                    else if (cc["ephemeral_5m_input_tokens"] as? Int ?? 0) > 0 { ttl = 300 }
+                }
                 for (i, b) in ((msg["content"] as? [JSON]) ?? []).enumerated() {
                     let bid = "\(uid)-\(i)"
                     switch b["type"] as? String {
@@ -230,7 +237,7 @@ enum TranscriptLoader {
                 }
             }
         }
-        return Loaded(items: items, model: model)
+        return Loaded(items: items, model: model, lastAPICall: lastAPICall, cacheTTL: ttl)
     }
 
     /// Hides harness wrappers; shows slash commands as "/name args".

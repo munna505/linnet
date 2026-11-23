@@ -105,7 +105,9 @@ struct Composer: View {
                             .padding(6).hoverHighlight(radius: 6)
                     }
                     .buttonStyle(.plain).help("Attach images")
-                    Spacer()
+                    CacheChip(session: session)
+                    AgentsChip(session: session)
+                    Spacer(minLength: 0)
                     ContextMeter(tokens: session.contextTokens)
                     sendButton
                 }

@@ -47,6 +47,11 @@ final class LiveSession: Identifiable {
     var outputTokensThisTurn = 0
     var queued: [String] = []
     var historyLoaded = false
+    /// Subagents spawned in this session, oldest first.
+    var agents: [AgentTask] = []
+    /// Last time the main thread hit the API (writes/refreshes the prompt cache), and that cache's TTL.
+    var cacheTouch: Date?
+    var cacheTTL: TimeInterval = 3600
     var onTurnFinished: ((LiveSession) -> Void)?
 
     @ObservationIgnored private var process: ClaudeProcess?
@@ -71,12 +76,22 @@ final class LiveSession: Identifiable {
     func loadHistory(from url: URL) {
         guard !historyLoaded else { return }
         historyLoaded = true
+        let agentDir = AgentFiles.dir(cwd: cwd, sessionID: id)
         DispatchQueue.global(qos: .userInitiated).async {
             let loaded = TranscriptLoader.load(url: url)
             DispatchQueue.main.async {
                 for case .tool(let t) in loaded.items.map(\.kind) { self.toolIndex[t.id] = t }
                 self.items = loaded.items + self.items
                 if self.model == nil { self.model = loaded.model }
+                if self.cacheTouch == nil, let t = loaded.lastAPICall {
+                    self.cacheTouch = t
+                    self.cacheTTL = loaded.cacheTTL
+                }
+            }
+            let old = AgentFiles.loadAll(dir: agentDir)
+            DispatchQueue.main.async {
+                let known = Set(self.agents.map(\.toolUseID))
+                self.agents = old.filter { !known.contains($0.toolUseID) } + self.agents
             }
         }
     }
@@ -95,6 +110,7 @@ final class LiveSession: Identifiable {
             p.onExit = { [weak self, weak p] code, err in
                 guard let self, let p, self.process === p else { return }
                 self.process = nil
+                for a in self.agents where a.status == .running { a.finish(.stopped) }
                 if self.isRunning {
                     self.isRunning = false
                     let msg = err.isEmpty ? "Claude exited (code \(code))." : err.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -185,6 +201,8 @@ final class LiveSession: Identifiable {
             if e["subtype"] as? String == "init" {
                 if let m = e["model"] as? String { model = m }
                 slashCommands = (e["slash_commands"] as? [String]) ?? slashCommands
+            } else {
+                handleTaskEvent(e)
             }
         case "stream_event":
             guard parent == nil, let ev = e["event"] as? JSON else { return }
@@ -193,7 +211,7 @@ final class LiveSession: Identifiable {
             flushLive()
             liveText = ""; liveThinking = ""; liveToolName = nil; liveBlockType = nil
             guard let msg = e["message"] as? JSON, let blocks = msg["content"] as? [JSON] else { return }
-            if parent == nil, let usage = msg["usage"] as? JSON { updateContext(usage) }
+            if parent == nil, let usage = msg["usage"] as? JSON { updateContext(usage); touchCache(usage) }
             for b in blocks { appendBlock(b, parent: parent) }
         case "user":
             guard let msg = e["message"] as? JSON else { return }
@@ -208,6 +226,7 @@ final class LiveSession: Identifiable {
                 guard let tid = b["tool_use_id"] as? String, let t = toolIndex[tid] else { continue }
                 t.result = TranscriptLoader.resultText(b["content"])
                 t.isError = b["is_error"] as? Bool ?? false
+                if parent == nil, let a = agent(tid) { agentResult(a, meta: e["tool_use_result"] as? JSON, isError: t.isError) }
             }
         case "control_request":
             guard let req = e["request"] as? JSON, let rid = e["request_id"] as? String else { return }
@@ -228,6 +247,7 @@ final class LiveSession: Identifiable {
             turnStarted = nil
             pendingPermission = nil
             if let c = e["total_cost_usd"] as? Double { costUSD += c }
+            if let u = e["usage"] as? JSON { touchCache(u) }
             if e["is_error"] as? Bool == true {
                 let msg = (e["result"] as? String) ?? (e["errors"] as? [String])?.joined(separator: "\n") ?? "Error"
                 items.append(ChatItem(id: UUID().uuidString, kind: .notice(msg, isError: true)))
@@ -244,6 +264,71 @@ final class LiveSession: Identifiable {
         let c2 = usage["cache_read_input_tokens"] as? Int ?? 0
         let total = i + c1 + c2
         if total > 0 { contextTokens = total }
+    }
+
+    /// Reading or writing the cache resets its TTL. 1h vs 5m is visible in which bucket got written.
+    private func touchCache(_ usage: JSON) {
+        cacheTouch = Date()
+        if let cc = usage["cache_creation"] as? JSON {
+            if (cc["ephemeral_1h_input_tokens"] as? Int ?? 0) > 0 { cacheTTL = 3600 }
+            else if (cc["ephemeral_5m_input_tokens"] as? Int ?? 0) > 0 { cacheTTL = 300 }
+        }
+    }
+
+    // MARK: agents
+
+    private func agent(_ toolUseID: String) -> AgentTask? { agents.last { $0.toolUseID == toolUseID } }
+
+    private func handleTaskEvent(_ e: JSON) {
+        guard let sub = e["subtype"] as? String, sub.hasPrefix("task_") else { return }
+        let tid = e["tool_use_id"] as? String
+        var a = tid.flatMap(agent)
+        if a == nil, let taskID = e["task_id"] as? String { a = agents.last { $0.agentID == taskID } }
+        switch sub {
+        case "task_started":
+            guard e["task_type"] as? String == "local_agent", let tid else { return }
+            let t = a ?? {
+                let n = AgentTask(toolUseID: tid, input: [:])
+                agents.append(n); return n
+            }()
+            t.agentID = e["task_id"] as? String ?? t.agentID
+            if let d = e["description"] as? String { t.description = d }
+            if let s = e["subagent_type"] as? String { t.agentType = s }
+            if let p = e["prompt"] as? String, !p.isEmpty { t.prompt = p }
+            t.isBackground = e["is_backgrounded"] as? Bool ?? t.isBackground
+        case "task_progress":
+            guard let a else { return }
+            applyUsage(a, e["usage"] as? JSON)
+            if let l = e["last_tool_name"] as? String { a.lastTool = l }
+        case "task_updated":
+            guard let a, let s = (e["patch"] as? JSON)?["status"] as? String else { return }
+            let st = AgentTask.Status(cli: s)
+            if st != .running { a.finish(st) }
+        case "task_notification":
+            guard let a else { return }
+            applyUsage(a, e["usage"] as? JSON)
+            if let s = e["summary"] as? String, !s.isEmpty { a.summary = s }
+            a.finish(AgentTask.Status(cli: e["status"] as? String ?? "completed"))
+            a.lastTool = nil
+        default: break
+        }
+    }
+
+    private func applyUsage(_ a: AgentTask, _ u: JSON?) {
+        guard let u else { return }
+        if let t = u["total_tokens"] as? Int, t > 0 { a.tokens = t }
+        if let n = u["tool_uses"] as? Int { a.toolUses = n }
+    }
+
+    private func agentResult(_ a: AgentTask, meta: JSON?, isError: Bool) {
+        if let id = meta?["agentId"] as? String { a.agentID = id }
+        if let m = meta?["resolvedModel"] as? String { a.model = m }
+        if meta?["status"] as? String == "async_launched" { a.isBackground = true; return }
+        if let t = meta?["totalTokens"] as? Int { a.tokens = t }
+        if let n = meta?["totalToolUseCount"] as? Int { a.toolUses = n }
+        if let r = (meta?["handbackReport"] as? JSON)?["message"] as? String { a.summary = r }
+        a.lastTool = nil
+        a.finish(isError ? .failed : AgentTask.Status(cli: meta?["status"] as? String ?? "completed"))
     }
 
     private func handleStream(_ ev: JSON) {
@@ -294,6 +379,9 @@ final class LiveSession: Identifiable {
             let t = ToolCall(id: tid, name: b["name"] as? String ?? "tool", input: b["input"] as? JSON ?? [:], parentID: parent)
             toolIndex[tid] = t
             items.append(ChatItem(id: tid, kind: .tool(t), parentToolID: parent))
+            if parent == nil, t.name == "Agent" || t.name == "Task", agent(tid) == nil {
+                agents.append(AgentTask(toolUseID: tid, input: t.input))
+            }
         default: break
         }
     }
