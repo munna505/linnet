@@ -52,6 +52,11 @@ final class LiveSession: Identifiable {
     /// Last time the main thread hit the API (writes/refreshes the prompt cache), and that cache's TTL.
     var cacheTouch: Date?
     var cacheTTL: TimeInterval = 3600
+    /// What the running CLI reports it is actually using (from get_settings).
+    var appliedModel: String?
+    var appliedEffort: String?
+    var shownModel: String? { model ?? appliedModel ?? ResolvedSettings.shared.model }
+    var shownEffort: String? { effort ?? appliedEffort ?? ResolvedSettings.shared.effort }
     var onTurnFinished: ((LiveSession) -> Void)?
 
     @ObservationIgnored private var process: ClaudeProcess?
@@ -121,6 +126,7 @@ final class LiveSession: Identifiable {
             }
             process = p
             existsOnDisk = true
+            p.control(["subtype": "get_settings"])
             return p
         } catch {
             items.append(ChatItem(id: UUID().uuidString, kind: .notice(error.localizedDescription, isError: true)))
@@ -237,6 +243,12 @@ final class LiveSession: Identifiable {
                     input: req["input"] as? JSON ?? [:],
                     description: req["description"] as? String ?? "",
                     suggestions: req["permission_suggestions"] as? [Any] ?? [])
+            }
+        case "control_response":
+            if let applied = ResolvedSettings.applied(from: e) {
+                appliedModel = applied["model"] as? String
+                appliedEffort = applied["effort"] as? String
+                if model == nil && effort == nil { ResolvedSettings.shared.apply(applied) }
             }
         case "rate_limit_event":
             if let info = e["rate_limit_info"] as? JSON { UsageStore.shared.update(info) }

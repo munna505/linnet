@@ -7,7 +7,7 @@ struct LinnetApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @State private var app = AppModel()
 
-    init() { SelfTest.runIfRequested(); CLILocator.warmUp() }
+    init() { SelfTest.runIfRequested(); ResolvedSettings.shared.probe() /* also warms the CLI lookup */ }
 
     var body: some Scene {
         // One window per project folder (nil = all projects). Opening a folder that already
@@ -202,7 +202,12 @@ struct RootView: View {
         .animation(.easeOut(duration: 0.2), value: win.sidebarVisible)
         .background(WindowChrome(titlebarHeight: $titlebarHeight))
         .onAppear {
-            if ProcessInfo.processInfo.environment["CN_SNAPSHOT_SESSION"] != nil {
+            if ProcessInfo.processInfo.environment["CN_SNAPSHOT_LIGHTBOX"] != nil {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { Lightbox.shared.show(NSApp.applicationIconImage) }
+            }
+            if ProcessInfo.processInfo.environment["CN_SNAPSHOT_SESSION"] == "new" {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { win.newSession() }
+            } else if ProcessInfo.processInfo.environment["CN_SNAPSHOT_SESSION"] != nil {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                     let want = ProcessInfo.processInfo.environment["CN_SNAPSHOT_SESSION"] ?? ""
                     if let m = app.index.sessions.first(where: { $0.id == want }) ?? app.index.sessions.first(where: { win.belongs($0.cwd) }) { win.select(m) }
@@ -290,6 +295,7 @@ struct SessionView: View {
                 .frame(maxWidth: 920)
         }
         .background(Theme.bg, ignoresSafeAreaEdges: [])
+        .overlay { LightboxView() }
         .overlay(alignment: .bottom) {
             // Debug: popovers don't show up in CN_SNAPSHOT renders, so draw the agent map inline.
             if ProcessInfo.processInfo.environment["CN_SNAPSHOT_AGENTMAP"] != nil, !session.agents.isEmpty {

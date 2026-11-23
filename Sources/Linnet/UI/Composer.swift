@@ -43,6 +43,8 @@ struct Composer: View {
                                 Image(nsImage: a.thumbnail).resizable().scaledToFill()
                                     .frame(width: 64, height: 64)
                                     .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    .contentShape(Rectangle())
+                                    .onTapGesture { Lightbox.shared.show(a.thumbnail) }
                                     .overlay(alignment: .topTrailing) {
                                         Button { withAnimation { state.attachments.removeAll { $0.id == a.id } } } label: {
                                             Image(systemName: "xmark.circle.fill")
@@ -226,11 +228,11 @@ struct ModelMenu: View {
         Menu {
             ForEach(ModelOption.all) { m in
                 Button { session.setModel(m.id) } label: {
-                    if session.model?.hasPrefix(m.id) == true { Label(m.label, systemImage: "checkmark") } else { Text(m.label) }
+                    if session.shownModel?.hasPrefix(m.id) == true { Label(m.label, systemImage: "checkmark") } else { Text(m.label) }
                 }
             }
         } label: {
-            ChipLabel(icon: "cpu", text: ModelOption.label(for: session.model), tint: Theme.accent2)
+            ChipLabel(icon: "cpu", text: ModelOption.label(for: session.shownModel), tint: Theme.accent2)
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
         .help("Model (⌘M)")
@@ -245,11 +247,11 @@ struct EffortMenu: View {
             Button("Default") { session.setEffort(nil) }
             ForEach(Self.levels, id: \.self) { l in
                 Button { session.setEffort(l) } label: {
-                    if session.effort == l { Label(l, systemImage: "checkmark") } else { Text(l) }
+                    if session.shownEffort == l { Label(l, systemImage: "checkmark") } else { Text(l) }
                 }
             }
         } label: {
-            ChipLabel(icon: "gauge.with.dots.needle.50percent", text: session.effort ?? "effort")
+            ChipLabel(icon: "gauge.with.dots.needle.50percent", text: session.shownEffort ?? "effort")
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
         .help("Effort — applies from the next message")

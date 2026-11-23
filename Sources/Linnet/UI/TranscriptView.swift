@@ -147,6 +147,10 @@ struct UserBubble: View {
                                 .frame(width: 120, height: 90)
                                 .clipShape(RoundedRectangle(cornerRadius: 8))
                                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.border))
+                                .contentShape(Rectangle())
+                                .onTapGesture { Lightbox.shared.show(img) }
+                                .onHover { $0 ? NSCursor.pointingHand.push() : NSCursor.pop() }
+                                .help("Click to enlarge")
                         }
                     }
                 }
