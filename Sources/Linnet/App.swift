@@ -7,7 +7,7 @@ struct LinnetApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @State private var app = AppModel()
 
-    init() { SelfTest.runIfRequested() }
+    init() { SelfTest.runIfRequested(); CLILocator.warmUp() }
 
     var body: some Scene {
         // One window per project folder (nil = all projects). Opening a folder that already

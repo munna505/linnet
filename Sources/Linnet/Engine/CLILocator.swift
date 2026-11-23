@@ -9,8 +9,16 @@ enum CLILocator {
     }
 
     private static var cached: Resolved?
+    private static let lock = NSLock()
+
+    /// The login-shell probe takes ~1s (it loads .zshrc). Run it in the background at launch so the
+    /// first message doesn't freeze the UI waiting for it.
+    static func warmUp() {
+        DispatchQueue.global(qos: .userInitiated).async { _ = resolve() }
+    }
 
     static func resolve() -> Resolved? {
+        lock.lock(); defer { lock.unlock() }
         if let cached { return cached }
         let env = loginShellEnvironment()
         var candidates: [String] = []

@@ -6,6 +6,26 @@ import AppKit
 enum SelfTest {
     static func runIfRequested() {
         let args = CommandLine.arguments
+        if let i = args.firstIndex(of: "--sendlatency"), i + 1 < args.count {
+            // Time from appending a user message to the transcript finishing layout + draw.
+            let url = URL(fileURLWithPath: args[i + 1])
+            let s = LiveSession(id: url.deletingPathExtension().lastPathComponent, cwd: NSHomeDirectory(), title: "t", existsOnDisk: true)
+            s.items = TranscriptLoader.load(url: url).items
+            s.historyLoaded = true
+            let host = NSHostingView(rootView: TranscriptView(session: s))
+            let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 800), styleMask: [.titled], backing: .buffered, defer: false)
+            win.contentView = host
+            host.layoutSubtreeIfNeeded(); host.display()
+            RunLoop.main.run(until: Date().addingTimeInterval(1))
+            for n in 1...3 {
+                let t0 = Date()
+                s.items.append(ChatItem(id: UUID().uuidString, kind: .user(text: "test message \(n)", images: [])))
+                RunLoop.main.run(until: Date().addingTimeInterval(0.001))
+                host.layoutSubtreeIfNeeded(); host.display()
+                print("SEND", n, "items", s.items.count, "->", Int(Date().timeIntervalSince(t0) * 1000), "ms")
+            }
+            exit(0)
+        }
         if let i = args.firstIndex(of: "--layout"), i + 1 < args.count {
             // Reports transcript rows that don't fit a 600pt-wide column (cause of text running off-screen).
             let items = TranscriptLoader.load(url: URL(fileURLWithPath: args[i + 1])).items
