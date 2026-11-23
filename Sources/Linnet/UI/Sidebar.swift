@@ -32,15 +32,6 @@ struct Sidebar: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Image(systemName: win.project == nil ? "square.stack.3d.up" : "folder.fill")
-                    .font(.system(size: 14)).foregroundStyle(Theme.accent)
-                Text(win.project == nil ? "All projects" : win.title).font(Theme.bold(Theme.baseSize + 2)).foregroundStyle(Theme.text)
-                    .lineLimit(1).truncationMode(.middle)
-                Spacer(minLength: 0)
-            }
-            .help(win.project ?? "All projects")
-            .padding(.horizontal, 14).padding(.vertical, 10)
 
             UsageFooter(usage: UsageStore.shared)
                 .padding(.bottom, 4)
@@ -133,7 +124,8 @@ struct Sidebar: View {
             }
             .scrollIndicators(.never)
         }
-        .background(Theme.sidebar)
+        // Don't bleed up into the title bar (Color backgrounds extend into safe areas by default).
+        .background(Theme.sidebar, ignoresSafeAreaEdges: [])
     }
 
     private func row(id: String, title: String, subtitle: String, running: Bool, action: @escaping () -> Void) -> some View {

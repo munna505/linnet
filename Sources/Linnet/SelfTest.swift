@@ -1,3 +1,4 @@
+import SwiftUI
 import Foundation
 import AppKit
 
@@ -5,6 +6,35 @@ import AppKit
 enum SelfTest {
     static func runIfRequested() {
         let args = CommandLine.arguments
+        if let i = args.firstIndex(of: "--layout"), i + 1 < args.count {
+            // Reports transcript rows that don't fit a 600pt-wide column (cause of text running off-screen).
+            let items = TranscriptLoader.load(url: URL(fileURLWithPath: args[i + 1])).items
+            var bad = 0
+            for it in items {
+                let host = NSHostingController(rootView: ItemRow(item: it))
+                let sz = host.sizeThatFits(in: CGSize(width: 600, height: 100_000))
+                if sz.width > 601 {
+                    bad += 1
+                    let kind: String
+                    switch it.kind {
+                    case .user(let t, _): kind = "user: " + t.prefix(60)
+                    case .text(let t): kind = "text: " + t.prefix(60)
+                    case .tool(let t): kind = "tool: " + t.name
+                    case .thinking: kind = "thinking"
+                    case .notice(let m, _): kind = "notice: " + m.prefix(40)
+                    }
+                    print("WIDE", Int(sz.width), kind.replacingOccurrences(of: "\n", with: " "))
+                }
+            }
+            print("checked", items.count, "rows,", bad, "too wide")
+            // Minimum widths of the column pieces: anything wider than the visible area clips the transcript.
+            let ls = LiveSession(id: "x", cwd: NSHomeDirectory(), title: "A fairly long session title that should truncate nicely", existsOnDisk: false)
+            func minW<V: View>(_ v: V) -> Int { Int(NSHostingController(rootView: v).sizeThatFits(in: CGSize(width: 10, height: 100_000)).width) }
+            print("MIN composer", minW(Composer(session: ls, state: ComposerState())))
+            print("MIN header", minW(Header(session: ls)))
+            print("MIN session view", minW(SessionView(session: ls, composer: ComposerState())))
+            exit(0)
+        }
         if let i = args.firstIndex(of: "--transcript"), i + 1 < args.count {
             // Prints what the transcript view would show for user turns and notices.
             for it in TranscriptLoader.load(url: URL(fileURLWithPath: args[i + 1])).items {

@@ -157,59 +157,91 @@ struct MarkdownView: View {
     let text: String
     var size: CGFloat = Theme.baseSize
 
+    /// ~1.5× line height, like Cursor's chat (SF's natural line height is ~1.2× the point size).
+    private var leading: CGFloat { (size * 0.38).rounded() }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(MDCache.shared.blocks(text).enumerated()), id: \.offset) { _, b in
+        let blocks = MDCache.shared.blocks(text)
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(blocks.enumerated()), id: \.offset) { i, b in
                 block(b)
+                    .padding(.top, i == 0 ? 0 : gap(before: b))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Space above a block: generous before headings, a paragraph's worth between everything else.
+    private func gap(before b: MDBlock) -> CGFloat {
+        if case .heading(let l, _) = b { return l <= 2 ? size * 1.6 : size * 1.3 }
+        return size * 0.9
+    }
+
+    private func headingSize(_ l: Int) -> CGFloat {
+        switch l {
+        case 1: return size + 8
+        case 2: return size + 5
+        case 3: return size + 2
+        default: return size
+        }
     }
 
     @ViewBuilder func block(_ b: MDBlock) -> some View {
         switch b {
         case .heading(let l, let s):
             Text(MDParser.inline(s))
-                .font(Theme.bold(size + CGFloat(max(0, 4 - l)) * 2))
+                .font(Theme.bold(headingSize(l)))
                 .foregroundStyle(Theme.text)
-                .padding(.top, 4)
+                .lineSpacing(leading * 0.6)
                 .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
         case .paragraph(let s):
             Text(MDParser.inline(s))
                 .font(Theme.font(size))
                 .foregroundStyle(Theme.text)
-                .lineSpacing(6)
+                .lineSpacing(leading)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
         case .code(let lang, let body):
             CodeBlock(lang: lang, code: body, size: size - 1)
         case .bullet(let items, let ordered):
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: size * 0.5) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, it in
                     let indent = it.prefix(while: { $0 == " " }).count / 2
-                    let body = it.trimmingCharacters(in: .whitespaces)
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        if !ordered {
-                            Text(indent == 0 ? "•" : "◦").foregroundStyle(Theme.accent)
-                        }
+                    var body = it.trimmingCharacters(in: .whitespaces)
+                    let marker: String = {
+                        guard ordered else { return indent == 0 ? "•" : "◦" }
+                        let digits = body.prefix(while: \.isNumber)
+                        body = String(body.dropFirst(digits.count + 2))   // "12. " → marker, rest is the text
+                        return digits + "."
+                    }()
+                    // Hanging indent: wrapped lines align with the text, not the marker.
+                    HStack(alignment: .firstTextBaseline, spacing: 0) {
+                        Text(marker)
+                            .foregroundStyle(ordered ? Theme.dim : Theme.faint)
+                            .frame(width: ordered ? size * 1.6 : size * 1.1, alignment: ordered ? .trailing : .center)
+                            .padding(.trailing, size * 0.45)
                         Text(MDParser.inline(body)).foregroundStyle(Theme.text)
+                            .lineSpacing(leading)
                             .textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     .font(Theme.font(size))
-                    .padding(.leading, CGFloat(indent) * 18)
+                    .padding(.leading, CGFloat(indent) * size * 1.4)
                 }
             }
         case .quote(let s):
-            HStack(spacing: 10) {
-                RoundedRectangle(cornerRadius: 1).fill(Theme.accent.opacity(0.6)).frame(width: 3)
+            HStack(spacing: 12) {
+                RoundedRectangle(cornerRadius: 1).fill(Theme.border).frame(width: 3)
                 Text(MDParser.inline(s)).font(Theme.font(size)).foregroundStyle(Theme.dim)
+                    .lineSpacing(leading)
                     .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         case .table(let rows):
             TableBlock(rows: rows, size: size - 1)
         case .rule:
-            Rectangle().fill(Theme.border).frame(height: 1).padding(.vertical, 4)
+            Rectangle().fill(Theme.border).frame(height: 1).padding(.vertical, size * 0.4)
         }
     }
 }

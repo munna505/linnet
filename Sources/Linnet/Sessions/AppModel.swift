@@ -112,6 +112,7 @@ final class WindowModel {
     let app: AppModel
     let project: String?
     var selectedID: String?
+    var sidebarVisible = true
 
     init(app: AppModel, project: String?) {
         self.app = app

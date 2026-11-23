@@ -3,6 +3,8 @@ import SwiftUI
 enum Theme {
     static let bg = Color(hex: 0x292929)
     static let sidebar = Color(hex: 0x1F1F1F)
+    static let titlebar = Color(hex: 0x242424)        // title strip: a subtle step darker than the chat bg (#292929)
+    static let titlebarBorder = Color(hex: 0x313131)
     static let surface = Color(hex: 0x333333)
     static let surface2 = Color(hex: 0x404040)
     static let well = Color(hex: 0x232323)      // code/output wells inside cards

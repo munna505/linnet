@@ -66,6 +66,7 @@ struct AppCommands: Commands {
             Button("Close Session") { if let w = win, let id = w.selectedID { w.close(id) } }.keyboardShortcut("w", modifiers: [.command, .shift])
         }
         CommandGroup(after: .toolbar) {
+            Button("Toggle Sidebar") { win?.sidebarVisible.toggle() }.keyboardShortcut("s", modifiers: [.command, .option])
             Button("Bigger Text") { bump(1) }.keyboardShortcut("+")
             Button("Smaller Text") { bump(-1) }.keyboardShortcut("-")
         }
@@ -178,14 +179,43 @@ struct RootView: View {
     let app: AppModel
     @Bindable var win: WindowModel
     @State private var dropping = false
+    @State private var titlebarHeight: CGFloat = 38
+    @AppStorage("sidebarWidth") private var sidebarWidth: Double = 300
 
     var body: some View {
-        NavigationSplitView {
-            Sidebar(win: win)
-                .navigationSplitViewColumnWidth(min: 240, ideal: 300, max: 420)
-        } detail: {
+        // VS Code-style: one full-width title bar, then sidebar | divider | chat below it.
+        // Content lays out below the titlebar safe area; the bar is drawn *over* the full width on top,
+        // so nothing underneath (backgrounds that extend into safe areas, the divider) can show through.
+        HStack(spacing: 0) {
+            if win.sidebarVisible {
+                Sidebar(win: win)
+                    .frame(width: sidebarWidth)
+                    .transition(.move(edge: .leading))
+                SidebarDivider(width: $sidebarWidth)
+            }
+            detail
+        }
+        .overlay(alignment: .top) {
+            TitleBar(win: win, height: titlebarHeight)
+                .ignoresSafeArea(.container, edges: .top)
+        }
+        .animation(.easeOut(duration: 0.2), value: win.sidebarVisible)
+        .background(WindowChrome(titlebarHeight: $titlebarHeight))
+        .onAppear {
+            if ProcessInfo.processInfo.environment["CN_SNAPSHOT_SESSION"] != nil {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                    if let m = app.index.sessions.first(where: { win.belongs($0.cwd) }) { win.select(m) }
+                }
+            }
+        }
+        .background(Theme.bg)
+        .tint(Theme.accent)
+        .id(app.fontTick)
+    }
+
+    private var detail: some View {
             ZStack {
-                Theme.bg.ignoresSafeArea()
+                Theme.bg
                 if let s = win.selected {
                     SessionView(session: s, composer: win.composer(for: s.id))
                         .id(s.id)
@@ -215,10 +245,6 @@ struct RootView: View {
             .onDrop(of: [.fileURL, .image], isTargeted: $dropping) { providers in
                 handleDrop(providers); return true
             }
-        }
-        .background(Theme.bg)
-        .tint(Theme.accent)
-        .id(app.fontTick)
     }
 
     private func handleDrop(_ providers: [NSItemProvider]) {
@@ -262,7 +288,7 @@ struct SessionView: View {
                 .padding(.top, 6)
                 .frame(maxWidth: 920)
         }
-        .background(Theme.bg)
+        .background(Theme.bg, ignoresSafeAreaEdges: [])
     }
 }
 
@@ -327,5 +353,119 @@ struct Welcome: View {
             Text((win.project ?? win.app.lastFolder).replacingOccurrences(of: NSHomeDirectory(), with: "~"))
                 .font(Theme.font(Theme.baseSize - 3)).foregroundStyle(Theme.faint)
         }
+    }
+}
+
+
+// MARK: - Title bar
+
+/// Configures the window (compact titlebar so the traffic lights sit in a ~38pt strip) and reports
+/// the titlebar height so the SwiftUI bar matches it exactly.
+struct WindowChrome: NSViewRepresentable {
+    @Binding var titlebarHeight: CGFloat
+    func makeNSView(context: Context) -> ChromeHookView {
+        let v = ChromeHookView()
+        v.onHeight = { h in DispatchQueue.main.async { if abs(titlebarHeight - h) > 0.5 { titlebarHeight = h } } }
+        return v
+    }
+    func updateNSView(_ v: ChromeHookView, context: Context) {}
+}
+
+final class ChromeHookView: NSView {
+    var onHeight: ((CGFloat) -> Void)?
+    private var observer: NSObjectProtocol?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let w = window else { return }
+        if w.toolbar == nil {
+            let tb = NSToolbar(identifier: "main")
+            tb.showsBaselineSeparator = false
+            w.toolbar = tb
+        }
+        w.toolbarStyle = .unifiedCompact
+        w.titleVisibility = .hidden
+        w.titlebarAppearsTransparent = true
+        w.titlebarSeparatorStyle = .none
+        report()
+        if let out = ProcessInfo.processInfo.environment["CN_SNAPSHOT"] {
+            // Debug: dump the titlebar state and a rendering of the whole window after launch settles.
+            for t in [1.0, 4.0] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + t) { [weak w] in
+                    guard let w, let frame = w.contentView?.superview else { return }
+                    let h = w.frame.height - w.contentLayoutRect.height
+                    FileHandle.standardError.write("SNAP t=\(t) style=\(w.toolbarStyle.rawValue) toolbar=\(w.toolbar != nil) titlebarH=\(h)\n".data(using: .utf8)!)
+                    if t == 4.0, let rep = frame.bitmapImageRepForCachingDisplay(in: frame.bounds) {
+                        frame.cacheDisplay(in: frame.bounds, to: rep)
+                        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out))
+                        exit(0)
+                    }
+                }
+            }
+        }
+        observer = NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: w, queue: .main) { [weak self] _ in self?.report() }
+    }
+
+    private func report() {
+        guard let w = window else { return }
+        let h = w.frame.height - w.contentLayoutRect.height
+        if h > 0 { onHeight?(h) }
+    }
+
+    deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
+}
+
+struct TitleBar: View {
+    @Bindable var win: WindowModel
+    let height: CGFloat
+
+    var body: some View {
+        ZStack {
+            // Folder name, centered on the full window width.
+            HStack(spacing: 6) {
+                Image(systemName: "folder.fill").font(.system(size: 12)).foregroundStyle(Theme.accent)
+                Text(win.title).font(Theme.bold(Theme.baseSize - 2)).foregroundStyle(Theme.text)
+            }
+            .help(win.project ?? "")
+            HStack {
+                // Room for the traffic-light buttons, then the sidebar toggle (where VS Code puts it).
+                Color.clear.frame(width: 76)
+                Button { win.sidebarVisible.toggle() } label: {
+                    Image(systemName: "sidebar.left")
+                        .font(.system(size: 13))
+                        .foregroundStyle(win.sidebarVisible ? Theme.text : Theme.dim)
+                        .padding(5)
+                        .hoverHighlight(radius: 5)
+                }
+                .buttonStyle(.plain)
+                .help("Toggle sidebar (⌥⌘S)")
+                Spacer()
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: height)
+        .background(Theme.titlebar)
+        .overlay(alignment: .bottom) { Rectangle().fill(Theme.titlebarBorder).frame(height: 1) }
+    }
+}
+
+/// 1pt line with a wider invisible grab area for resizing the sidebar.
+struct SidebarDivider: View {
+    @Binding var width: Double
+    @State private var start: Double?
+
+    var body: some View {
+        Rectangle().fill(Theme.titlebarBorder).frame(width: 1)
+            .overlay {
+                Color.clear.frame(width: 8).contentShape(Rectangle())
+                    .onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
+                    .gesture(DragGesture(minimumDistance: 1)
+                        .onChanged { g in
+                            if start == nil { start = width }
+                            width = min(420, max(240, (start ?? width) + g.translation.width))
+                        }
+                        .onEnded { _ in start = nil })
+            }
+            .zIndex(1)
     }
 }
