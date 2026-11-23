@@ -155,7 +155,7 @@ struct UserBubble: View {
                         .font(Theme.font(Theme.baseSize))
                         .foregroundStyle(Color.white.opacity(0.92))
                         .textSelection(.enabled)
-                        .lineSpacing(3)
+                        .lineSpacing(5)
                         .padding(.horizontal, 14).padding(.vertical, 10)
                         .background(
                             RoundedRectangle(cornerRadius: 14)

@@ -5,6 +5,17 @@ import AppKit
 enum SelfTest {
     static func runIfRequested() {
         let args = CommandLine.arguments
+        if let i = args.firstIndex(of: "--transcript"), i + 1 < args.count {
+            // Prints what the transcript view would show for user turns and notices.
+            for it in TranscriptLoader.load(url: URL(fileURLWithPath: args[i + 1])).items {
+                switch it.kind {
+                case .user(let t, _): print("USER  ", t.prefix(90).replacingOccurrences(of: "\n", with: " "))
+                case .notice(let m, _): print("NOTICE", m.prefix(90))
+                default: break
+                }
+            }
+            exit(0)
+        }
         if args.contains("--indextest") {
             let idx = SessionIndex()
             let end = Date().addingTimeInterval(20)
@@ -14,6 +25,15 @@ enum SelfTest {
             if let m = idx.sessions.first {
                 let t0 = Date(); let l = TranscriptLoader.load(url: m.url)
                 print("LOADED", l.items.count, "items in", Int(Date().timeIntervalSince(t0) * 1000), "ms, model", l.model ?? "?")
+            }
+            let t1 = Date()
+            while !idx.searchReady && Date() < t1.addingTimeInterval(120) { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
+            let chars = idx.searchText.values.reduce(0) { $0 + $1.count }
+            print("SEARCH INDEX", idx.searchText.count, "sessions,", chars / 1_000_000, "MB text, built in", Int(Date().timeIntervalSince(t1) * 1000), "ms")
+            for q in ["cargo", "moveon esp32 price", "remotion bangla reel", "zzqxnotaword"] {
+                let w = q.split(separator: " ").map(String.init)
+                let t2 = Date(); let hits = idx.sessions.filter { idx.matches($0, words: w) }
+                print("QUERY", q, "->", hits.count, "hits in", Int(Date().timeIntervalSince(t2) * 1000), "ms")
             }
             exit(0)
         }

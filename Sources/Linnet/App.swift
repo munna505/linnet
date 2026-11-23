@@ -10,39 +10,16 @@ struct LinnetApp: App {
     init() { SelfTest.runIfRequested() }
 
     var body: some Scene {
-        WindowGroup("Claude") {
-            RootView(app: app)
+        // One window per project folder (nil = all projects). Opening a folder that already
+        // has a window brings that window to the front instead of making a second one.
+        WindowGroup("Claude", id: "main", for: String.self) { $project in
+            ProjectWindow(app: app, project: project)
                 .onAppear { delegate.app = app }
                 .preferredColorScheme(.dark)
                 .frame(minWidth: 820, minHeight: 520)
         }
         .windowStyle(.hiddenTitleBar)
-        .commands {
-            CommandGroup(replacing: .newItem) {
-                Button("New Session") { app.newSession() }.keyboardShortcut("n")
-                Button("New Session in Folder…") { app.newSessionPickingFolder() }.keyboardShortcut("n", modifiers: [.command, .shift])
-            }
-            CommandMenu("Session") {
-                Button("Interrupt") { app.selected?.interrupt() }.keyboardShortcut(".", modifiers: .command)
-                Divider()
-                ForEach(ModelOption.all) { m in
-                    Button("Use \(m.label)") { app.selected?.setModel(m.id) }
-                }
-                Divider()
-                Button("Cycle Permission Mode") {
-                    guard let s = app.selected else { return }
-                    let all = PermissionMode.allCases.filter { $0 != .bypassPermissions }
-                    let i = all.firstIndex(of: s.permissionMode) ?? 0
-                    s.setPermissionMode(all[(i + 1) % all.count])
-                }.keyboardShortcut(.tab, modifiers: .shift)
-                Divider()
-                Button("Close Session") { if let id = app.selectedID { app.close(id) } }.keyboardShortcut("w", modifiers: [.command, .shift])
-            }
-            CommandGroup(after: .toolbar) {
-                Button("Bigger Text") { bump(1) }.keyboardShortcut("+")
-                Button("Smaller Text") { bump(-1) }.keyboardShortcut("-")
-            }
-        }
+        .commands { AppCommands(app: app, bump: bump) }
     }
 
     private func bump(_ d: Double) {
@@ -52,9 +29,84 @@ struct LinnetApp: App {
     }
 }
 
+struct AppCommands: Commands {
+    let app: AppModel
+    let bump: (Double) -> Void
+    private var win: WindowModel? { app.activeWindow }
+
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {
+            Button("New Session") { win?.newSession() }.keyboardShortcut("n")
+            Button("New Window") { app.newWindow() }.keyboardShortcut("n", modifiers: [.command, .shift])
+            Divider()
+            Button("Open Folder…") { app.pickFolderAndOpen() }.keyboardShortcut("o")
+            Menu("Open Recent") {
+                ForEach(app.recentProjects.prefix(15), id: \.self) { p in
+                    Button(p.replacingOccurrences(of: NSHomeDirectory(), with: "~")) { app.openProject(p) }
+                }
+                Divider()
+                Button("Clear Recent") { app.clearRecent() }
+            }
+            Divider()
+        }
+        CommandMenu("Session") {
+            Button("Interrupt") { win?.selected?.interrupt() }.keyboardShortcut(".", modifiers: .command)
+            Divider()
+            ForEach(ModelOption.all) { m in
+                Button("Use \(m.label)") { win?.selected?.setModel(m.id) }
+            }
+            Divider()
+            Button("Cycle Permission Mode") {
+                guard let s = win?.selected else { return }
+                let all = PermissionMode.allCases.filter { $0 != .bypassPermissions }
+                let i = all.firstIndex(of: s.permissionMode) ?? 0
+                s.setPermissionMode(all[(i + 1) % all.count])
+            }.keyboardShortcut(.tab, modifiers: .shift)
+            Divider()
+            Button("Close Session") { if let w = win, let id = w.selectedID { w.close(id) } }.keyboardShortcut("w", modifiers: [.command, .shift])
+        }
+        CommandGroup(after: .toolbar) {
+            Button("Bigger Text") { bump(1) }.keyboardShortcut("+")
+            Button("Smaller Text") { bump(-1) }.keyboardShortcut("-")
+        }
+    }
+}
+
+/// Owns the per-window model and wires the window into the shared app.
+struct ProjectWindow: View {
+    let app: AppModel
+    let project: String?
+    @State private var model: WindowModel?
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.controlActiveState) private var active
+
+    var body: some View {
+        Group {
+            if let model { RootView(app: app, win: model).navigationTitle(model.title) }
+            else { Theme.bg }
+        }
+        .onAppear {
+            if model == nil {
+                // Every window is scoped to one folder: a window opened without one (first launch,
+                // New Window) uses the last folder, falling back to ~/claude if it's gone (e.g. SSD unmounted).
+                let fm = FileManager.default
+                let folder = project ?? (fm.fileExists(atPath: app.lastFolder) ? app.lastFolder : NSHomeDirectory() + "/claude")
+                model = WindowModel(app: app, project: folder)
+            }
+            if let project { app.noteOpened(project) }
+            app.openWindow = { [openWindow] folder in
+                if let folder { openWindow(value: folder) } else { openWindow(id: "main") }
+            }
+            app.activeWindow = model
+        }
+        .onChange(of: active, initial: true) { _, a in if a == .key, let model { app.activeWindow = model } }
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    var app: AppModel?
+    var app: AppModel? { didSet { flushPending() } }
     private var pasteMonitor: Any?
+    private var pendingFolders: [String] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
@@ -63,7 +115,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         pasteMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
             guard e.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
                   e.charactersIgnoringModifiers == "v",
-                  let composer = self?.app?.composer else { return e }
+                  let composer = self?.app?.activeWindow?.composer else { return e }
             let pb = NSPasteboard.general
             if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingContentsConformToTypes: [UTType.image.identifier]]) as? [URL], !urls.isEmpty {
                 composer.add(urls: urls); return nil
@@ -75,27 +127,71 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Right-click on the Dock icon: new window, open folder, recent projects.
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        let menu = NSMenu()
+        menu.addItem(withTitle: "New Window", action: #selector(dockNewWindow), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Open Folder…", action: #selector(dockOpenFolder), keyEquivalent: "").target = self
+        if let recent = app?.recentProjects.prefix(12), !recent.isEmpty {
+            menu.addItem(.separator())
+            for p in recent {
+                let item = NSMenuItem(title: (p as NSString).lastPathComponent, action: #selector(dockOpenProject(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = p
+                item.toolTip = p
+                menu.addItem(item)
+            }
+        }
+        return menu
+    }
+
+    @objc private func dockNewWindow() { NSApp.activate(ignoringOtherApps: true); app?.newWindow() }
+    @objc private func dockOpenFolder() { NSApp.activate(ignoringOtherApps: true); app?.pickFolderAndOpen() }
+    @objc private func dockOpenProject(_ item: NSMenuItem) {
+        guard let p = item.representedObject as? String else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        app?.openProject(p)
+    }
+
+    /// Folders dropped on the Dock icon or passed via `open -a "Linnet" <folder>`.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        let dirs = urls.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }.map(\.path)
+        pendingFolders += dirs
+        flushPending()
+    }
+
+    private func flushPending() {
+        guard let app, app.openWindow != nil, !pendingFolders.isEmpty else {
+            if !pendingFolders.isEmpty { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.flushPending() } }
+            return
+        }
+        let dirs = pendingFolders; pendingFolders = []
+        NSApp.activate(ignoringOtherApps: true)
+        dirs.forEach { app.openProject($0) }
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationWillTerminate(_ notification: Notification) { app?.shutdownAll() }
 }
 
 struct RootView: View {
-    @Bindable var app: AppModel
+    let app: AppModel
+    @Bindable var win: WindowModel
     @State private var dropping = false
 
     var body: some View {
         NavigationSplitView {
-            Sidebar(app: app)
-                .navigationSplitViewColumnWidth(min: 220, ideal: 270, max: 380)
+            Sidebar(win: win)
+                .navigationSplitViewColumnWidth(min: 240, ideal: 300, max: 420)
         } detail: {
             ZStack {
                 Theme.bg.ignoresSafeArea()
-                if let s = app.selected {
-                    SessionView(session: s, composer: app.composer(for: s.id))
+                if let s = win.selected {
+                    SessionView(session: s, composer: win.composer(for: s.id))
                         .id(s.id)
                         .transition(.opacity)
                 } else {
-                    Welcome(app: app)
+                    Welcome(win: win)
                 }
                 if dropping {
                     RoundedRectangle(cornerRadius: 18)
@@ -115,7 +211,7 @@ struct RootView: View {
                 }
             }
             .animation(.easeOut(duration: 0.15), value: dropping)
-            .animation(.easeOut(duration: 0.18), value: app.selectedID)
+            .animation(.easeOut(duration: 0.18), value: win.selectedID)
             .onDrop(of: [.fileURL, .image], isTargeted: $dropping) { providers in
                 handleDrop(providers); return true
             }
@@ -126,9 +222,9 @@ struct RootView: View {
     }
 
     private func handleDrop(_ providers: [NSItemProvider]) {
-        if app.selected == nil { app.newSession() }
-        guard let id = app.selectedID else { return }
-        let composer = app.composer(for: id)
+        if win.selected == nil { win.newSession() }
+        guard let id = win.selectedID else { return }
+        let composer = win.composer(for: id)
         for p in providers {
             if p.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
                 _ = p.loadObject(ofClass: URL.self) { url, _ in
@@ -204,23 +300,23 @@ struct Header: View {
 }
 
 struct Welcome: View {
-    let app: AppModel
+    let win: WindowModel
     var body: some View {
         VStack(spacing: 18) {
             BloomSpinner(size: 56)
-            Text("Claude").font(Theme.bold(28)).foregroundStyle(Color.white)
+            Text(win.title).font(Theme.bold(28)).foregroundStyle(Color.white)
             Text("Pick a session on the left, or start a new one.")
                 .font(Theme.font(Theme.baseSize)).foregroundStyle(Theme.dim)
             HStack(spacing: 12) {
-                Button { app.newSession() } label: {
+                Button { win.newSession() } label: {
                     Text("New session  ⌘N").font(Theme.bold(Theme.baseSize - 1))
                         .foregroundStyle(Color.black)
                         .padding(.horizontal, 18).padding(.vertical, 10)
                         .background(Capsule().fill(LinearGradient(colors: [Theme.accent, Theme.accent2], startPoint: .leading, endPoint: .trailing)))
                 }
                 .buttonStyle(.plain)
-                Button { app.newSessionPickingFolder() } label: {
-                    Text("Choose folder…").font(Theme.font(Theme.baseSize - 1))
+                Button { win.app.pickFolderAndOpen() } label: {
+                    Text("Open folder…  ⌘O").font(Theme.font(Theme.baseSize - 1))
                         .foregroundStyle(Theme.text)
                         .padding(.horizontal, 18).padding(.vertical, 10)
                         .background(Capsule().fill(Theme.surface2))
@@ -228,7 +324,7 @@ struct Welcome: View {
                 }
                 .buttonStyle(.plain)
             }
-            Text(app.lastFolder.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
+            Text((win.project ?? win.app.lastFolder).replacingOccurrences(of: NSHomeDirectory(), with: "~"))
                 .font(Theme.font(Theme.baseSize - 3)).foregroundStyle(Theme.faint)
         }
     }

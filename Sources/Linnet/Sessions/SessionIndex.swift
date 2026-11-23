@@ -15,7 +15,11 @@ struct SessionMeta: Identifiable, Hashable {
 @Observable
 final class SessionIndex {
     var sessions: [SessionMeta] = []
+    /// Lowercased chat text (user + assistant prose) per session id, for full-text sidebar search.
+    var searchText: [String: [UInt8]] = [:]
+    var searchReady = false
     @ObservationIgnored private var cache: [URL: (Date, SessionMeta)] = [:]
+    @ObservationIgnored private var textCache: [URL: Date] = [:]
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var scanning = false
 
@@ -47,9 +51,71 @@ final class SessionIndex {
             DispatchQueue.main.async {
                 self.cache = newCache
                 if list != self.sessions { self.sessions = list }
+            }
+            // Second pass: full-text index for changed files only (published after the list so the sidebar isn't delayed).
+            let textCache = DispatchQueue.main.sync { self.textCache }
+            var newTextCache: [URL: Date] = [:]
+            var updates: [String: [UInt8]] = [:]
+            for (url, (mod, meta)) in newCache {
+                newTextCache[url] = mod
+                if textCache[url] != mod { updates[meta.id] = Self.readSearchText(url: url) }
+            }
+            let liveIDs = Set(newCache.values.map(\.1.id))
+            DispatchQueue.main.async {
+                self.textCache = newTextCache
+                if !updates.isEmpty || self.searchText.keys.contains(where: { !liveIDs.contains($0) }) {
+                    var t = self.searchText.filter { liveIDs.contains($0.key) }
+                    t.merge(updates) { $1 }
+                    self.searchText = t
+                }
+                if !self.searchReady { self.searchReady = true }
                 self.scanning = false
             }
         }
+    }
+
+    /// Main-thread check: every whitespace-separated word must appear in the title, folder, or chat text.
+    func matches(_ s: SessionMeta, words: [String]) -> Bool {
+        let title = s.title.lowercased(), cwd = s.cwd.lowercased()
+        return words.allSatisfy { w in
+            if title.contains(w) || cwd.contains(w) { return true }
+            guard let text = searchText[s.id], !text.isEmpty else { return false }
+            // Raw byte search: both sides are lowercased UTF-8, so a byte match is a text match.
+            return text.withUnsafeBytes { t in
+                Array(w.utf8).withUnsafeBytes { n in memmem(t.baseAddress, t.count, n.baseAddress, n.count) != nil }
+            }
+        }
+    }
+
+    /// Extracts only conversational prose: user-typed text and assistant text blocks. Skips tool I/O, thinking, images.
+    static func readSearchText(url: URL) -> [UInt8] {
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return [] }
+        var parts: [String] = []
+        let userTag = Data("\"type\":\"user\"".utf8), asstTag = Data("\"type\":\"assistant\"".utf8)
+        for line in data.split(separator: 0x0A) {
+            // Cheap pre-filter before JSON parsing.
+            guard line.range(of: userTag) != nil || line.range(of: asstTag) != nil,
+                  let o = try? JSONSerialization.jsonObject(with: line) as? JSON,
+                  o["isSidechain"] as? Bool != true, o["isMeta"] as? Bool != true,
+                  let msg = o["message"] as? JSON else { continue }
+            switch o["type"] as? String {
+            case "user":
+                if TranscriptLoader.injectedKind(o, msg["content"]) != nil { continue }
+                if let s = msg["content"] as? String {
+                    if let c = TranscriptLoader.cleanUserText(s) { parts.append(c) }
+                } else if let blocks = msg["content"] as? [JSON] {
+                    for b in blocks where b["type"] as? String == "text" {
+                        if let t = b["text"] as? String, let c = TranscriptLoader.cleanUserText(t) { parts.append(c) }
+                    }
+                }
+            case "assistant":
+                for b in (msg["content"] as? [JSON]) ?? [] where b["type"] as? String == "text" {
+                    if let t = b["text"] as? String { parts.append(t) }
+                }
+            default: break
+            }
+        }
+        return Array(parts.joined(separator: "\n").lowercased().utf8)
     }
 
     private static func readMeta(url: URL, modified: Date) -> SessionMeta? {
@@ -132,6 +198,12 @@ enum TranscriptLoader {
                 }
             } else {
                 if o["isMeta"] as? Bool == true { continue }
+                if let kind = injectedKind(o, msg["content"]) {
+                    if let n = injectedNotice(kind: kind, content: msg["content"]) {
+                        items.append(ChatItem(id: uid, kind: .notice(n, isError: false)))
+                    }
+                    continue
+                }
                 if let s = msg["content"] as? String {
                     if let clean = cleanUserText(s) { items.append(ChatItem(id: uid, kind: .user(text: clean, images: []))) }
                 } else if let blocks = msg["content"] as? [JSON] {
@@ -168,9 +240,35 @@ enum TranscriptLoader {
             let args = between(s, "<command-args>", "</command-args>") ?? ""
             return (name + " " + args).trimmingCharacters(in: .whitespaces)
         }
-        if s.hasPrefix("<local-command") || s.hasPrefix("<system-reminder>") || s.hasPrefix("[Request interrupted") { return nil }
+        if s.hasPrefix("<local-command") || s.hasPrefix("<system-reminder>") || s.hasPrefix("<browser_instruction>")
+            || s.hasPrefix("<task-notification>") || s.hasPrefix("[Request interrupted") { return nil }
         if s.hasPrefix("Caveat:") { return nil }
         return s
+    }
+
+    /// Non-nil when a "user" line was injected by the CLI (agent finished, peer message…) rather than typed.
+    /// Uses `origin.kind` when present; falls back to the content tag for older CLI versions.
+    static func injectedKind(_ o: JSON, _ content: Any?) -> String? {
+        if let k = (o["origin"] as? JSON)?["kind"] as? String { return k == "human" ? nil : k }
+        if let s = content as? String {
+            if s.hasPrefix("<task-notification>") { return "task-notification" }
+            if s.hasPrefix("Another Claude session sent a message:") { return "peer" }
+        }
+        return nil
+    }
+
+    static func injectedNotice(kind: String, content: Any?) -> String? {
+        let s = content as? String ?? ""
+        switch kind {
+        case "task-notification":
+            let summary = between(s, "<summary>", "</summary>") ?? "Background task finished"
+            let status = between(s, "<status>", "</status>")
+            return summary + (status != nil && status != "completed" ? " (\(status!))" : "")
+        case "peer":
+            return "Background agent sent its report"
+        default:
+            return nil
+        }
     }
 
     private static func between(_ s: String, _ a: String, _ b: String) -> String? {

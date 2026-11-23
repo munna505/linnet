@@ -196,7 +196,14 @@ final class LiveSession: Identifiable {
             if parent == nil, let usage = msg["usage"] as? JSON { updateContext(usage) }
             for b in blocks { appendBlock(b, parent: parent) }
         case "user":
-            guard let msg = e["message"] as? JSON, let blocks = msg["content"] as? [JSON] else { return }
+            guard let msg = e["message"] as? JSON else { return }
+            if parent == nil, let kind = TranscriptLoader.injectedKind(e, msg["content"]),
+               let n = TranscriptLoader.injectedNotice(kind: kind, content: msg["content"]) {
+                flushLive()
+                items.append(ChatItem(id: e["uuid"] as? String ?? UUID().uuidString, kind: .notice(n, isError: false)))
+                return
+            }
+            guard let blocks = msg["content"] as? [JSON] else { return }
             for b in blocks where b["type"] as? String == "tool_result" {
                 guard let tid = b["tool_use_id"] as? String, let t = toolIndex[tid] else { continue }
                 t.result = TranscriptLoader.resultText(b["content"])

@@ -22,7 +22,7 @@ struct ToolCard: View {
                         .font(Theme.bold(Theme.baseSize - 2))
                         .foregroundStyle(Color.white.opacity(0.9))
                     Text(tool.summary)
-                        .font(Theme.font(Theme.baseSize - 2))
+                        .font(Theme.mono(Theme.baseSize - 2))
                         .foregroundStyle(Theme.dim)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -30,7 +30,7 @@ struct ToolCard: View {
                     if tool.result == nil {
                         ProgressView().controlSize(.mini).tint(Theme.accent2)
                     } else if let diff = diffStat {
-                        Text(diff).font(Theme.font(Theme.baseSize - 3)).foregroundStyle(Theme.dim)
+                        Text(diff).font(Theme.mono(Theme.baseSize - 3)).foregroundStyle(Theme.dim)
                     }
                     Image(systemName: "chevron.right")
                         .font(.system(size: 9, weight: .bold))
@@ -49,7 +49,7 @@ struct ToolCard: View {
                         let lines = r.split(separator: "\n", omittingEmptySubsequences: false)
                         let shown = showAll ? r : lines.prefix(30).joined(separator: "\n")
                         Text(shown)
-                            .font(Theme.font(Theme.baseSize - 3))
+                            .font(Theme.mono(Theme.baseSize - 3))
                             .foregroundStyle(tool.isError ? Theme.red : Theme.dim)
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -85,7 +85,7 @@ struct ToolCard: View {
         } else if tool.name == "Bash", let c = tool.input["command"] as? String {
             CodeBlock(lang: "bash", code: c, size: Theme.baseSize - 2)
         } else if let path = tool.input["file_path"] as? String {
-            Text(path).font(Theme.font(Theme.baseSize - 3)).foregroundStyle(Theme.dim).textSelection(.enabled)
+            Text(path).font(Theme.mono(Theme.baseSize - 3)).foregroundStyle(Theme.dim).textSelection(.enabled)
         } else if !tool.input.isEmpty,
                   let d = try? JSONSerialization.data(withJSONObject: tool.input, options: [.prettyPrinted, .sortedKeys]),
                   let s = String(data: d, encoding: .utf8) {
@@ -115,7 +115,7 @@ struct DiffView: View {
             Text(sign).foregroundStyle(c)
             Text(s.isEmpty ? " " : s).foregroundStyle(Theme.text).textSelection(.enabled)
         }
-        .font(Theme.font(Theme.baseSize - 3))
+        .font(Theme.mono(Theme.baseSize - 3))
         .padding(.horizontal, 10).padding(.vertical, 1)
         .frame(minWidth: 600, alignment: .leading)
         .background(c.opacity(0.08))
@@ -140,7 +140,7 @@ struct PermissionCard: View {
             } else if request.toolName == "Edit", let o = request.input["old_string"] as? String, let n = request.input["new_string"] as? String {
                 DiffView(old: o, new: n)
             } else if let p = request.input["file_path"] as? String {
-                Text(p).font(Theme.font(Theme.baseSize - 2)).foregroundStyle(Theme.text)
+                Text(p).font(Theme.mono(Theme.baseSize - 2)).foregroundStyle(Theme.text)
             }
             HStack(spacing: 10) {
                 pill("Allow", key: "↩", color: Theme.green, filled: true) { session.answerPermission(allow: true) }

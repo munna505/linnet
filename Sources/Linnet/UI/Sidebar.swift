@@ -1,13 +1,19 @@
 import SwiftUI
 
 struct Sidebar: View {
-    @Bindable var app: AppModel
+    @Bindable var win: WindowModel
+    private var app: AppModel { win.app }
     @State private var query = ""
     @State private var collapsed: Set<String> = []
 
+    private var words: [String] {
+        query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
+    }
+
     private var groups: [(cwd: String, sessions: [SessionMeta])] {
+        let w = words
         let list = app.index.sessions.filter {
-            query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) || $0.cwd.localizedCaseInsensitiveContains(query)
+            win.belongs($0.cwd) && (w.isEmpty || app.index.matches($0, words: w))
         }
         var order: [String] = []
         var map: [String: [SessionMeta]] = [:]
@@ -21,18 +27,31 @@ struct Sidebar: View {
     /// Sessions that were just created and aren't on disk yet.
     private var unsaved: [LiveSession] {
         let known = Set(app.index.sessions.map(\.id))
-        return app.open.values.filter { !known.contains($0.id) }.sorted { $0.title < $1.title }
+        return app.open.values.filter { !known.contains($0.id) && win.belongs($0.cwd) }.sorted { $0.title < $1.title }
     }
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Button { app.newSession() } label: {
+                Image(systemName: win.project == nil ? "square.stack.3d.up" : "folder.fill")
+                    .font(.system(size: 14)).foregroundStyle(Theme.accent)
+                Text(win.project == nil ? "All projects" : win.title).font(Theme.bold(Theme.baseSize + 2)).foregroundStyle(Theme.text)
+                    .lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 0)
+            }
+            .help(win.project ?? "All projects")
+            .padding(.horizontal, 14).padding(.vertical, 10)
+
+            UsageFooter(usage: UsageStore.shared)
+                .padding(.bottom, 4)
+
+            HStack(spacing: 8) {
+                Button { win.newSession() } label: {
                     HStack(spacing: 8) {
-                        Image(systemName: "plus").font(.system(size: 12, weight: .bold))
-                        Text("New session").font(Theme.font(Theme.baseSize - 2))
+                        Image(systemName: "plus").font(.system(size: 14, weight: .bold))
+                        Text("New session").font(Theme.font(Theme.baseSize))
                         Spacer()
-                        Text("⌘N").font(Theme.font(Theme.baseSize - 4)).foregroundStyle(Theme.faint)
+                        Text("⌘N").font(Theme.font(Theme.baseSize - 2)).foregroundStyle(Theme.faint)
                     }
                     .foregroundStyle(Theme.text)
                     .padding(.horizontal, 10).padding(.vertical, 8)
@@ -40,31 +59,40 @@ struct Sidebar: View {
                     .overlay(RoundedRectangle(cornerRadius: 9).stroke(Theme.border))
                 }
                 .buttonStyle(.plain)
-                Button { app.newSessionPickingFolder() } label: {
-                    Image(systemName: "folder.badge.plus").font(.system(size: 13)).foregroundStyle(Theme.dim)
+                Button { app.pickFolderAndOpen() } label: {
+                    Image(systemName: "folder.badge.plus").font(.system(size: 15)).foregroundStyle(Theme.dim)
                         .frame(width: 34, height: 34)
                         .background(RoundedRectangle(cornerRadius: 9).fill(Theme.surface2))
                         .overlay(RoundedRectangle(cornerRadius: 9).stroke(Theme.border))
                 }
-                .buttonStyle(.plain).help("New session in folder… (⇧⌘N)")
+                .buttonStyle(.plain).help("Open folder in new window (⌘O)")
             }
-            .padding(.horizontal, 12).padding(.top, 8)
+            .padding(.horizontal, 12).padding(.top, 10)
 
             HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(Theme.faint)
+                Image(systemName: "magnifyingglass").font(.system(size: 13)).foregroundStyle(Theme.faint)
                 TextField("Search", text: $query)
                     .textFieldStyle(.plain)
-                    .font(Theme.font(Theme.baseSize - 2))
+                    .font(Theme.font(Theme.baseSize))
                     .foregroundStyle(Theme.text)
             }
             .padding(.horizontal, 10).padding(.vertical, 7)
             .background(RoundedRectangle(cornerRadius: 8).fill(Theme.surface))
-            .padding(.horizontal, 12).padding(.vertical, 10)
+            .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, words.isEmpty ? 10 : 4)
+
+            if !words.isEmpty {
+                let n = groups.reduce(0) { $0 + $1.sessions.count }
+                Text((n == 1 ? "1 match" : "\(n) matches") + (app.index.searchReady ? "" : " · indexing chats…"))
+                    .font(Theme.font(Theme.baseSize - 3))
+                    .foregroundStyle(Theme.faint)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 22).padding(.bottom, 6)
+            }
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2, pinnedViews: []) {
                     ForEach(unsaved) { s in
-                        row(id: s.id, title: s.title, subtitle: "new", running: s.isRunning) { app.selectedID = s.id }
+                        row(id: s.id, title: s.title, subtitle: "new", running: s.isRunning) { win.selectedID = s.id }
                     }
                     ForEach(groups, id: \.cwd) { g in
                         let isCollapsed = collapsed.contains(g.cwd)
@@ -75,13 +103,13 @@ struct Sidebar: View {
                         } label: {
                             HStack(spacing: 6) {
                                 Image(systemName: "chevron.right")
-                                    .font(.system(size: 8, weight: .bold))
+                                    .font(.system(size: 10, weight: .bold))
                                     .rotationEffect(.degrees(isCollapsed ? 0 : 90))
                                 Text((g.cwd as NSString).lastPathComponent.uppercased())
-                                    .font(Theme.bold(Theme.baseSize - 5))
+                                    .font(Theme.bold(Theme.baseSize - 3))
                                     .tracking(0.8)
                                 Spacer()
-                                Text("\(g.sessions.count)").font(Theme.font(Theme.baseSize - 5))
+                                Text("\(g.sessions.count)").font(Theme.font(Theme.baseSize - 3))
                             }
                             .foregroundStyle(Theme.dim)
                             .padding(.horizontal, 10).padding(.top, 12).padding(.bottom, 4)
@@ -89,13 +117,14 @@ struct Sidebar: View {
                         }
                         .buttonStyle(.plain)
                         .contextMenu {
-                            Button("New session here") { app.newSession(in: g.cwd) }
+                            Button("New session here") { win.newSession(in: g.cwd) }
+                            if win.project != g.cwd { Button("Open in New Window") { app.openProject(g.cwd) } }
                             Button("Reveal in Finder") { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: g.cwd) }
                         }
                         if !isCollapsed {
-                            ForEach(g.sessions.prefix(30)) { s in
+                            ForEach(g.sessions.prefix(words.isEmpty ? 30 : g.sessions.count)) { s in
                                 row(id: s.id, title: app.open[s.id]?.title ?? s.title,
-                                    subtitle: relative(s.modified), running: app.open[s.id]?.isRunning ?? false) { app.select(s) }
+                                    subtitle: relative(s.modified), running: app.open[s.id]?.isRunning ?? false) { win.select(s) }
                             }
                         }
                     }
@@ -103,14 +132,12 @@ struct Sidebar: View {
                 .padding(.horizontal, 8)
             }
             .scrollIndicators(.never)
-
-            UsageFooter(usage: UsageStore.shared)
         }
         .background(Theme.sidebar)
     }
 
     private func row(id: String, title: String, subtitle: String, running: Bool, action: @escaping () -> Void) -> some View {
-        let selected = app.selectedID == id
+        let selected = win.selectedID == id
         return HStack(spacing: 8) {
             ZStack {
                 if running { BloomSpinner(size: 12) }
@@ -121,10 +148,10 @@ struct Sidebar: View {
             }
             .frame(width: 12)
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(Theme.font(Theme.baseSize - 2))
+                Text(title).font(Theme.font(Theme.baseSize))
                     .foregroundStyle(selected ? Color.white : Theme.text)
                     .lineLimit(1)
-                Text(subtitle).font(Theme.font(Theme.baseSize - 5)).foregroundStyle(Theme.faint)
+                Text(subtitle).font(Theme.font(Theme.baseSize - 3)).foregroundStyle(Theme.faint)
             }
             Spacer(minLength: 0)
         }
@@ -142,7 +169,7 @@ struct Sidebar: View {
         .contentShape(Rectangle())
         .onTapGesture(perform: action)
         .contextMenu {
-            if app.open[id] != nil { Button("Close session") { app.close(id) } }
+            if app.open[id] != nil { Button("Close session") { win.close(id) } }
         }
         .animation(.easeOut(duration: 0.15), value: selected)
     }
@@ -163,7 +190,7 @@ struct UsageFooter: View {
         }
         .padding(14)
         .background(Theme.surface.opacity(0.6))
-        .overlay(alignment: .top) { Rectangle().fill(Theme.border).frame(height: 1) }
+        .overlay(alignment: .bottom) { Rectangle().fill(Theme.border).frame(height: 1) }
     }
 
     @ViewBuilder private func bar(_ label: String, _ w: RateWindow?) -> some View {
@@ -171,13 +198,13 @@ struct UsageFooter: View {
         let color = u > 0.85 ? Theme.red : (u > 0.6 ? Theme.accent2 : Theme.green)
         VStack(alignment: .leading, spacing: 5) {
             HStack {
-                Text(label).font(Theme.font(Theme.baseSize - 4)).foregroundStyle(Theme.dim)
+                Text(label).font(Theme.font(Theme.baseSize - 2)).foregroundStyle(Theme.dim)
                 Spacer()
                 if let w {
-                    Text("\(Int((w.utilization * 100).rounded()))%").font(Theme.bold(Theme.baseSize - 4)).foregroundStyle(color)
-                    Text("· " + resets(w.resetsAt)).font(Theme.font(Theme.baseSize - 5)).foregroundStyle(Theme.faint)
+                    Text("\(Int((w.utilization * 100).rounded()))%").font(Theme.bold(Theme.baseSize - 2)).foregroundStyle(color)
+                    Text("· " + resets(w.resetsAt)).font(Theme.font(Theme.baseSize - 3)).foregroundStyle(Theme.faint)
                 } else {
-                    Text("—").font(Theme.font(Theme.baseSize - 4)).foregroundStyle(Theme.faint)
+                    Text("—").font(Theme.font(Theme.baseSize - 2)).foregroundStyle(Theme.faint)
                 }
             }
             GeometryReader { g in

@@ -137,10 +137,11 @@ enum MDParser {
             if let intent = run.inlinePresentationIntent {
                 if intent.contains(.code) {
                     a[run.range].foregroundColor = Theme.accent2
+                    a[run.range].font = Theme.mono(Theme.baseSize - 1)
                     a[run.range].backgroundColor = Theme.surface2
                 }
                 if intent.contains(.stronglyEmphasized) {
-                    a[run.range].foregroundColor = Color.white
+                    a[run.range].foregroundColor = Theme.text
                 }
             }
             if run.link != nil {
@@ -170,14 +171,14 @@ struct MarkdownView: View {
         case .heading(let l, let s):
             Text(MDParser.inline(s))
                 .font(Theme.bold(size + CGFloat(max(0, 4 - l)) * 2))
-                .foregroundStyle(Color.white)
+                .foregroundStyle(Theme.text)
                 .padding(.top, 4)
                 .textSelection(.enabled)
         case .paragraph(let s):
             Text(MDParser.inline(s))
                 .font(Theme.font(size))
                 .foregroundStyle(Theme.text)
-                .lineSpacing(4)
+                .lineSpacing(6)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
         case .code(let lang, let body):
@@ -266,7 +267,7 @@ struct CodeBlock: View {
             .background(Theme.surface2)
             ScrollView(.horizontal, showsIndicators: false) {
                 Text(code)
-                    .font(Theme.font(size))
+                    .font(Theme.mono(size))
                     .foregroundStyle(Theme.text)
                     .textSelection(.enabled)
                     .padding(12)

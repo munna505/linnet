@@ -66,6 +66,7 @@ struct Composer: View {
                     }
                     TextEditor(text: $state.text)
                         .font(Theme.font(Theme.baseSize))
+                        .lineSpacing(5)   // ~1.5 line height like Cursor's input; matches transcript text
                         .foregroundStyle(Theme.text)
                         .scrollContentBackground(.hidden)
                         .scrollIndicators(.never)

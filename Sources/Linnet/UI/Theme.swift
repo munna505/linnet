@@ -7,9 +7,9 @@ enum Theme {
     static let surface2 = Color(hex: 0x404040)
     static let well = Color(hex: 0x232323)      // code/output wells inside cards
     static let border = Color(hex: 0x484848)
-    static let text = Color(hex: 0xC6CCDC)
-    static let dim = Color(hex: 0x9EA3AE)
-    static let faint = Color(hex: 0x6E727A)
+    static let text = Color(hex: 0xD6D6D6)
+    static let dim = Color(hex: 0xA7A7A7)
+    static let faint = Color(hex: 0x858585)
     static let accent = Color(hex: 0xE08A6C)     // warm coral
     static let accent2 = Color(hex: 0xF2B880)    // amber
     static let user = Color(hex: 0x8FB4FF)       // soft blue
@@ -17,15 +17,18 @@ enum Theme {
     static let red = Color(hex: 0xF08585)
     static let purple = Color(hex: 0xB79CFF)
 
-    static let fontName = "IosevkaCharonMono-Medium"
-    static let fontBold = "IosevkaCharonMono-Bold"
+    // Prose + sidebar match Cursor's chat: macOS system font (SF Pro), Regular body, Semibold for bold.
+    // Code, paths and tool output stay in Iosevka Charon Mono.
+    static let monoName = "IosevkaCharonMono-Regular"
+    static let monoBoldName = "IosevkaCharonMono-Medium"
 
-    static func font(_ size: CGFloat) -> Font { .custom(fontName, size: size) }
-    static func bold(_ size: CGFloat) -> Font { .custom(fontBold, size: size) }
+    static func font(_ size: CGFloat) -> Font { .system(size: size, weight: .regular) }
+    static func bold(_ size: CGFloat) -> Font { .system(size: size, weight: .semibold) }
+    static func mono(_ size: CGFloat) -> Font { .custom(monoName, size: size) }
 
     static var baseSize: CGFloat {
         let v = UserDefaults.standard.double(forKey: "fontSize")
-        return v > 0 ? v : 15
+        return v > 0 ? v : 16
     }
 }
 
