@@ -117,7 +117,7 @@ enum SelfTest {
             }
         }
         let u = UsageStore.shared
-        print("USAGE 5h", u.fiveHour?.utilization ?? -1, "7d", u.sevenDay?.utilization ?? -1, "ctx", s.contextTokens, "model", s.model ?? "?", "slash", s.slashCommands.count)
+        print("USAGE 5h", u.fiveHour?.utilization ?? -1, "7d", u.sevenDay?.utilization ?? -1, "model", s.model ?? "?", "slash", s.slashCommands.count)
         print("FILE", (try? String(contentsOfFile: dir + "/selftest.txt", encoding: .utf8)) ?? "missing")
         s.shutdown()
         exit(0)

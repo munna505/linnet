@@ -86,31 +86,35 @@ struct Sidebar: View {
                         row(id: s.id, title: s.title, subtitle: "new", running: s.isRunning) { win.selectedID = s.id }
                     }
                     ForEach(groups, id: \.cwd) { g in
-                        let isCollapsed = collapsed.contains(g.cwd)
-                        Button {
-                            withAnimation(.spring(duration: 0.25)) {
-                                if isCollapsed { collapsed.remove(g.cwd) } else { collapsed.insert(g.cwd) }
+                        // A folder window only ever has one group, and the title bar already names it.
+                        let showHeader = win.project == nil
+                        let isCollapsed = showHeader && collapsed.contains(g.cwd)
+                        if showHeader {
+                            Button {
+                                withAnimation(.spring(duration: 0.25)) {
+                                    if isCollapsed { collapsed.remove(g.cwd) } else { collapsed.insert(g.cwd) }
+                                }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .rotationEffect(.degrees(isCollapsed ? 0 : 90))
+                                    Text((g.cwd as NSString).lastPathComponent.uppercased())
+                                        .font(Theme.bold(Theme.baseSize - 3))
+                                        .tracking(0.8)
+                                    Spacer()
+                                    Text("\(g.sessions.count)").font(Theme.font(Theme.baseSize - 3))
+                                }
+                                .foregroundStyle(Theme.dim)
+                                .padding(.horizontal, 10).padding(.top, 12).padding(.bottom, 4)
+                                .contentShape(Rectangle())
                             }
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 10, weight: .bold))
-                                    .rotationEffect(.degrees(isCollapsed ? 0 : 90))
-                                Text((g.cwd as NSString).lastPathComponent.uppercased())
-                                    .font(Theme.bold(Theme.baseSize - 3))
-                                    .tracking(0.8)
-                                Spacer()
-                                Text("\(g.sessions.count)").font(Theme.font(Theme.baseSize - 3))
+                            .buttonStyle(.plain)
+                            .contextMenu {
+                                Button("New session here") { win.newSession(in: g.cwd) }
+                                if win.project != g.cwd { Button("Open in New Window") { app.openProject(g.cwd) } }
+                                Button("Reveal in Finder") { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: g.cwd) }
                             }
-                            .foregroundStyle(Theme.dim)
-                            .padding(.horizontal, 10).padding(.top, 12).padding(.bottom, 4)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .contextMenu {
-                            Button("New session here") { win.newSession(in: g.cwd) }
-                            if win.project != g.cwd { Button("Open in New Window") { app.openProject(g.cwd) } }
-                            Button("Reveal in Finder") { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: g.cwd) }
                         }
                         if !isCollapsed {
                             ForEach(g.sessions.prefix(words.isEmpty ? 30 : g.sessions.count)) { s in

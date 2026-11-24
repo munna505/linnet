@@ -110,7 +110,6 @@ struct Composer: View {
                     CacheChip(session: session)
                     AgentsChip(session: session)
                     Spacer(minLength: 0)
-                    ContextMeter(tokens: session.contextTokens)
                     sendButton
                 }
             }
@@ -273,27 +272,5 @@ struct ModeMenu: View {
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
         .help("Permission mode (⇧Tab)")
-    }
-}
-
-struct ContextMeter: View {
-    let tokens: Int
-    var body: some View {
-        if tokens > 0 {
-            let limit = 200_000.0
-            let frac = min(1, Double(tokens) / limit)
-            HStack(spacing: 6) {
-                ZStack {
-                    Circle().stroke(Theme.border, lineWidth: 2.5)
-                    Circle().trim(from: 0, to: frac)
-                        .stroke(frac > 0.8 ? Theme.red : Theme.accent2, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                }
-                .frame(width: 14, height: 14)
-                Text("\(tokens / 1000)k").font(Theme.font(Theme.baseSize - 4)).foregroundStyle(Theme.dim)
-            }
-            .help("Context used: \(tokens) tokens")
-            .padding(.trailing, 4)
-        }
     }
 }

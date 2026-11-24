@@ -43,7 +43,6 @@ final class LiveSession: Identifiable {
     var permissionMode: PermissionMode = PermissionMode(rawValue: UserDefaults.standard.string(forKey: "defaultPermissionMode") ?? "") ?? .manual
     var slashCommands: [String] = []
     var costUSD: Double = 0
-    var contextTokens: Int = 0
     var outputTokensThisTurn = 0
     var queued: [String] = []
     var historyLoaded = false
@@ -217,7 +216,7 @@ final class LiveSession: Identifiable {
             flushLive()
             liveText = ""; liveThinking = ""; liveToolName = nil; liveBlockType = nil
             guard let msg = e["message"] as? JSON, let blocks = msg["content"] as? [JSON] else { return }
-            if parent == nil, let usage = msg["usage"] as? JSON { updateContext(usage); touchCache(usage) }
+            if parent == nil, let usage = msg["usage"] as? JSON { touchCache(usage) }
             for b in blocks { appendBlock(b, parent: parent) }
         case "user":
             guard let msg = e["message"] as? JSON else { return }
@@ -268,14 +267,6 @@ final class LiveSession: Identifiable {
         default:
             break
         }
-    }
-
-    private func updateContext(_ usage: JSON) {
-        let i = usage["input_tokens"] as? Int ?? 0
-        let c1 = usage["cache_creation_input_tokens"] as? Int ?? 0
-        let c2 = usage["cache_read_input_tokens"] as? Int ?? 0
-        let total = i + c1 + c2
-        if total > 0 { contextTokens = total }
     }
 
     /// Reading or writing the cache resets its TTL. 1h vs 5m is visible in which bucket got written.
