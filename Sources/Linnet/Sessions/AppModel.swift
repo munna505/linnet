@@ -9,6 +9,7 @@ final class AppModel {
     let index = SessionIndex()
     var open: [String: LiveSession] = [:]
     var fontTick = 0
+    private var openedProjects: [String] = UserDefaults.standard.stringArray(forKey: "recentProjects") ?? []
     /// The window that last had key focus; menu commands and ⌘V target it.
     @ObservationIgnored weak var activeWindow: WindowModel?
     /// Opens a window for a project folder (nil = all projects). Set by the first window that appears.
@@ -32,25 +33,29 @@ final class AppModel {
     /// Most recent first: folders opened in this app, then any other project that has sessions.
     var recentProjects: [String] {
         var seen = Set<String>(), out: [String] = []
-        let opened = UserDefaults.standard.stringArray(forKey: "recentProjects") ?? []
         let fromSessions = index.sessions.map(\.cwd)
         // Interleave by recency: a project's last session time vs. when it was opened is unknown,
         // so explicitly opened folders lead, then session folders in modified order.
-        for p in opened + fromSessions where !seen.contains(p) && FileManager.default.fileExists(atPath: p) {
+        for p in openedProjects + fromSessions where !seen.contains(p) && FileManager.default.fileExists(atPath: p) {
             seen.insert(p); out.append(p)
         }
         return out
     }
 
     func noteOpened(_ folder: String) {
-        var list = UserDefaults.standard.stringArray(forKey: "recentProjects") ?? []
+        var list = openedProjects
         list.removeAll { $0 == folder }
         list.insert(folder, at: 0)
-        UserDefaults.standard.set(Array(list.prefix(20)), forKey: "recentProjects")
+        list = Array(list.prefix(50))
+        openedProjects = list
+        UserDefaults.standard.set(list, forKey: "recentProjects")
         lastFolder = folder
     }
 
-    func clearRecent() { UserDefaults.standard.removeObject(forKey: "recentProjects") }
+    func clearRecent() {
+        openedProjects = []
+        UserDefaults.standard.removeObject(forKey: "recentProjects")
+    }
 
     func openProject(_ folder: String) {
         noteOpened(folder)
@@ -59,21 +64,25 @@ final class AppModel {
 
     func newWindow() { openWindow?(nil) }
 
-    func pickFolderAndOpen() {
+    func pickFolder() -> String? {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
         panel.directoryURL = URL(fileURLWithPath: lastFolder)
         panel.prompt = "Open"
-        if panel.runModal() == .OK, let url = panel.url { openProject(url.path) }
+        return panel.runModal() == .OK ? panel.url?.path : nil
+    }
+
+    func pickFolderAndOpen() {
+        if let path = pickFolder() { openProject(path) }
     }
 
     // MARK: Sessions
 
     func liveSession(for meta: SessionMeta) -> LiveSession {
         if let s = open[meta.id] { return s }
-        let s = LiveSession(id: meta.id, cwd: meta.cwd, title: meta.title, existsOnDisk: true)
+        let s = LiveSession(id: meta.id, cwd: meta.cwd, title: title(for: meta), existsOnDisk: true)
         wire(s)
         s.loadHistory(from: meta.url)
         open[meta.id] = s
@@ -93,11 +102,90 @@ final class AppModel {
         open[id] = nil
     }
 
+    // MARK: Titles
+
+    /// Short AI titles, generated once per chat after its first reply. Kept in app settings, not the CLI's files.
+    var aiTitles: [String: String] = UserDefaults.standard.dictionary(forKey: "aiTitles") as? [String: String] ?? [:]
+    @ObservationIgnored private var titling: Set<String> = []
+
+    func title(for meta: SessionMeta) -> String {
+        if meta.hasCustomTitle { return meta.title }
+        return aiTitles[meta.id] ?? open[meta.id]?.title ?? meta.title
+    }
+
+    private func ensureTitle(_ s: LiveSession) {
+        guard aiTitles[s.id] == nil, !titling.contains(s.id),
+              index.sessions.first(where: { $0.id == s.id })?.hasCustomTitle != true else { return }
+        var user: String?, reply: String?
+        for item in s.items {
+            switch item.kind {
+            case .user(let t, _) where user == nil && !t.isEmpty: user = t
+            case .text(let t) where user != nil && reply == nil: reply = t
+            default: break
+            }
+            if reply != nil { break }
+        }
+        guard let user else { return }
+        titling.insert(s.id)
+        Titler.generate(user: user, reply: reply ?? "") { [weak self, weak s] t in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.titling.remove(s?.id ?? "")
+                guard let t, let s else { return }
+                self.aiTitles[s.id] = t
+                UserDefaults.standard.set(self.aiTitles, forKey: "aiTitles")
+                s.title = t
+            }
+        }
+    }
+
+    /// Archived sessions are hidden from the sidebar; their files stay on disk.
+    var archived: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "archivedSessions") ?? [])
+
+    func archive(_ id: String) {
+        close(id)
+        archived.insert(id)
+        saveArchived()
+    }
+
+    func unarchive(_ id: String) {
+        archived.remove(id)
+        saveArchived()
+    }
+
+    /// Permanently removes the session's transcript plus the CLI's per-session folders
+    /// (subagents/tool results beside the transcript, file-history, session-env).
+    func deletePermanently(_ meta: SessionMeta) {
+        close(meta.id)
+        let id = meta.id
+        let fm = FileManager.default
+        try? fm.removeItem(at: meta.url)
+        // Guard so a malformed id can never resolve to a parent folder.
+        if !id.isEmpty, !id.contains("/"), !id.contains("..") {
+            let claude = URL(fileURLWithPath: NSHomeDirectory() + "/.claude")
+            for dir in [meta.url.deletingLastPathComponent().appendingPathComponent(id),
+                        claude.appendingPathComponent("file-history/\(id)"),
+                        claude.appendingPathComponent("session-env/\(id)")] {
+                try? fm.removeItem(at: dir)
+            }
+        }
+        index.sessions.removeAll { $0.id == meta.id }
+        aiTitles[meta.id] = nil
+        UserDefaults.standard.set(aiTitles, forKey: "aiTitles")
+        archived.remove(meta.id)
+        saveArchived()
+    }
+
+    private func saveArchived() {
+        UserDefaults.standard.set(Array(archived), forKey: "archivedSessions")
+    }
+
     func shutdownAll() { open.values.forEach { $0.shutdown() } }
 
     private func wire(_ s: LiveSession) {
         s.onTurnFinished = { [weak self] session in
             guard let self else { return }
+            self.ensureTitle(session)
             if !NSApp.isActive || self.activeWindow?.selectedID != session.id {
                 NSApp.requestUserAttention(.informationalRequest)
                 Notifier.post(title: "Claude finished", body: session.title)
@@ -110,7 +198,7 @@ final class AppModel {
 @Observable
 final class WindowModel {
     let app: AppModel
-    let project: String?
+    var project: String?
     var selectedID: String?
     var sidebarVisible = true
 
@@ -131,6 +219,17 @@ final class WindowModel {
         selectedID = meta.id
     }
 
+    func switchProject(_ folder: String) {
+        guard project != folder else { return }
+        project = folder
+        selectedID = nil
+        app.noteOpened(folder)
+    }
+
+    func pickFolderAndSwitch() {
+        if let path = app.pickFolder() { switchProject(path) }
+    }
+
     func newSession(in folder: String? = nil) {
         let cwd = folder ?? project ?? selected?.cwd ?? app.lastFolder
         if let project, cwd != project { app.openProject(cwd); return }
@@ -140,6 +239,11 @@ final class WindowModel {
 
     func close(_ id: String) {
         app.close(id)
+        if selectedID == id { selectedID = nil }
+    }
+
+    func archive(_ id: String) {
+        app.archive(id)
         if selectedID == id { selectedID = nil }
     }
 }

@@ -4,16 +4,33 @@ import AppKit
 struct TranscriptView: View {
     @Bindable var session: LiveSession
     @State private var atBottom = true
+    @State private var revealed = false
+    /// How many of the most recent items to render. Rows are laid out eagerly (a LazyVStack
+    /// with variable-height markdown rows mis-estimates heights, which makes bottom-anchored
+    /// scrolling jitter and sometimes leaves a blank viewport), so cap what we build.
+    @State private var visibleCount = 120
     private let bottomID = "bottom"
+    private let pageSize = 120
+
+    private var visibleItems: ArraySlice<ChatItem> { session.items.suffix(visibleCount) }
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 14) {
                     if session.items.isEmpty && !session.isRunning {
                         EmptyState(cwd: session.cwd).padding(.top, 80)
                     }
-                    ForEach(session.items) { item in
+                    if session.items.count > visibleCount {
+                        Button("Show \(min(pageSize, session.items.count - visibleCount)) earlier messages") {
+                            visibleCount += pageSize
+                        }
+                        .buttonStyle(.plain)
+                        .font(Theme.font(Theme.baseSize - 2))
+                        .foregroundStyle(Theme.dim)
+                        .frame(maxWidth: .infinity)
+                    }
+                    ForEach(visibleItems) { item in
                         ItemRow(item: item)
                             .padding(.leading, item.parentToolID == nil ? 0 : 28)
                             .id(item.id)
@@ -34,15 +51,30 @@ struct TranscriptView: View {
                 .animation(.spring(duration: 0.35), value: session.pendingPermission?.id)
             }
             .scrollIndicators(.automatic)
-            .defaultScrollAnchor(.bottom)
+            // Following the bottom is done by SwiftUI during layout (sizeChanges anchor), not by
+            // scrollTo from onChange: scrollTo runs against the pre-layout content size, and
+            // combined with the anchor's own adjustment it overshoots past the end of the
+            // content, which shows as a blank viewport until you scroll.
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .defaultScrollAnchor(atBottom ? .bottom : .top, for: .sizeChanges)
+            .defaultScrollAnchor(.bottom, for: .alignment)
             .onScrollGeometryChange(for: Bool.self) { g in
                 g.contentOffset.y + g.containerSize.height >= g.contentSize.height - 60
             } action: { _, new in atBottom = new }
-            .onChange(of: session.items.count) { _, _ in follow(proxy) }
-            .onChange(of: session.liveText.count) { _, _ in follow(proxy) }
-            .onChange(of: session.liveThinking.count) { _, _ in follow(proxy) }
-            .onChange(of: session.pendingPermission?.id) { _, _ in follow(proxy, force: true) }
-            .onChange(of: session.id) { _, _ in proxy.scrollTo(bottomID, anchor: .bottom) }
+            .onChange(of: session.items.count) { old, new in
+                // Grow the window with new items instead of sliding it: sliding drops a row off
+                // the top, which shifts everything under a fixed offset.
+                if old > 0, new > old, new - old < pageSize { visibleCount += new - old }
+            }
+            .onChange(of: session.pendingPermission?.id) { _, id in
+                if id != nil { scrollToBottom(proxy) }
+            }
+            .onChange(of: lastUserItemID) { _, _ in scrollToBottom(proxy) }
+            .onChange(of: session.loadingHistory) { _, loading in
+                if !loading { reveal(proxy) }
+            }
+            .onAppear { if !session.loadingHistory { reveal(proxy) } }
+            .opacity(revealed ? 1 : 0)
             .overlay(alignment: .bottomTrailing) {
                 if !atBottom {
                     Button { withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo(bottomID, anchor: .bottom) } } label: {
@@ -62,9 +94,24 @@ struct TranscriptView: View {
         }
     }
 
-    private func follow(_ proxy: ScrollViewProxy, force: Bool = false) {
-        guard atBottom || force else { return }
-        proxy.scrollTo(bottomID, anchor: .bottom)
+    /// The newest message the user sent; sending always jumps to the bottom.
+    private var lastUserItemID: String? {
+        session.items.last(where: { if case .user = $0.kind { true } else { false } })?.id
+    }
+
+    /// Explicit jumps (send, permission prompt) wait for the update's layout to land first.
+    private func scrollToBottom(_ proxy: ScrollViewProxy) {
+        DispatchQueue.main.async { proxy.scrollTo(bottomID, anchor: .bottom) }
+    }
+
+    /// Show the transcript only once its rows have laid out at the bottom, so switching
+    /// sessions doesn't show markdown rows settling (jitter).
+    private func reveal(_ proxy: ScrollViewProxy) {
+        guard !revealed else { return }
+        DispatchQueue.main.async {
+            proxy.scrollTo(bottomID, anchor: .bottom)
+            DispatchQueue.main.async { revealed = true }
+        }
     }
 }
 

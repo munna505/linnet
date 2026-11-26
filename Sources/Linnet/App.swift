@@ -93,6 +93,7 @@ struct ProjectWindow: View {
                 let fm = FileManager.default
                 let folder = project ?? (fm.fileExists(atPath: app.lastFolder) ? app.lastFolder : NSHomeDirectory() + "/claude")
                 model = WindowModel(app: app, project: folder)
+                if project != nil || fm.fileExists(atPath: folder) { app.noteOpened(folder) }
             }
             if let project { app.noteOpened(project) }
             app.openWindow = { [openWindow] folder in
@@ -287,7 +288,9 @@ struct SessionView: View {
     var body: some View {
         VStack(spacing: 0) {
             Header(session: session)
-            TranscriptView(session: session)
+            // A fresh scroll view per session: reusing one across sessions carried the old
+            // offset over and animated it into place, which looked like shaking.
+            TranscriptView(session: session).id(session.id)
             Composer(session: session, state: composer)
                 .padding(.horizontal, 24)
                 .padding(.bottom, 16)

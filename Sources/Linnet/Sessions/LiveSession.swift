@@ -46,6 +46,8 @@ final class LiveSession: Identifiable {
     var outputTokensThisTurn = 0
     var queued: [String] = []
     var historyLoaded = false
+    /// True while the on-disk transcript is being read; the transcript stays hidden meanwhile.
+    var loadingHistory = false
     /// Subagents spawned in this session, oldest first.
     var agents: [AgentTask] = []
     /// Last time the main thread hit the API (writes/refreshes the prompt cache), and that cache's TTL.
@@ -80,12 +82,14 @@ final class LiveSession: Identifiable {
     func loadHistory(from url: URL) {
         guard !historyLoaded else { return }
         historyLoaded = true
+        loadingHistory = true
         let agentDir = AgentFiles.dir(cwd: cwd, sessionID: id)
         DispatchQueue.global(qos: .userInitiated).async {
             let loaded = TranscriptLoader.load(url: url)
             DispatchQueue.main.async {
                 for case .tool(let t) in loaded.items.map(\.kind) { self.toolIndex[t.id] = t }
                 self.items = loaded.items + self.items
+                self.loadingHistory = false
                 if self.model == nil { self.model = loaded.model }
                 if self.cacheTouch == nil, let t = loaded.lastAPICall {
                     self.cacheTouch = t

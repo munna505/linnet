@@ -8,6 +8,8 @@ struct SessionMeta: Identifiable, Hashable {
     var cwd: String
     var title: String
     var modified: Date
+    /// Named by the user (`/rename`); never replaced by a generated title.
+    var hasCustomTitle = false
     var projectName: String { (cwd as NSString).lastPathComponent }
 }
 
@@ -139,6 +141,7 @@ final class SessionIndex {
             if cwd != nil && firstPrompt != nil { break }
         }
         var title: String?
+        var custom = false
         var lastPrompt: String?
         let tailLen: UInt64 = 262144
         try? h.seek(toOffset: size > tailLen ? size - tailLen : 0)
@@ -147,8 +150,9 @@ final class SessionIndex {
             guard line.count < 20000,
                   let o = try? JSONSerialization.jsonObject(with: line) as? JSON else { continue }
             switch o["type"] as? String {
-            case "ai-title": title = o["aiTitle"] as? String ?? title
-            case "custom-title": title = o["customTitle"] as? String ?? title
+            case "ai-title": if !custom { title = o["aiTitle"] as? String ?? title }
+            case "custom-title":
+                if let c = o["customTitle"] as? String { title = c; custom = true }
             case "last-prompt": lastPrompt = o["lastPrompt"] as? String ?? lastPrompt
             case "user", "assistant": hasConversation = true
             default: break
@@ -156,10 +160,11 @@ final class SessionIndex {
             if cwd == nil, let c = o["cwd"] as? String { cwd = c }
         }
         guard hasConversation, let cwd else { return nil }
-        let t = (title ?? lastPrompt ?? firstPrompt ?? "Untitled")
+        // First prompt before last: it says what the chat is about and doesn't change every message.
+        let t = (title ?? firstPrompt ?? lastPrompt ?? "Untitled")
             .replacingOccurrences(of: "\n", with: " ")
         return SessionMeta(id: url.deletingPathExtension().lastPathComponent, url: url, cwd: cwd,
-                           title: String(t.prefix(90)), modified: modified)
+                           title: String(t.prefix(90)), modified: modified, hasCustomTitle: custom)
     }
 }
 

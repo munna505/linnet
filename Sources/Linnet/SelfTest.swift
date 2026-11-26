@@ -26,6 +26,57 @@ enum SelfTest {
             }
             exit(0)
         }
+        if let i = args.firstIndex(of: "--scrolltest"), i + 1 < args.count {
+            // Simulates a turn (send, thinking, streaming text, final message, result) and checks
+            // after each step that the transcript sits at the bottom with content in view.
+            let url = URL(fileURLWithPath: args[i + 1])
+            let s = LiveSession(id: "scrolltest", cwd: NSHomeDirectory(), title: "t", existsOnDisk: true)
+            s.historyLoaded = true; s.loadingHistory = true
+            let host = NSHostingView(rootView: TranscriptView(session: s))
+            let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+            win.contentView = host
+            func pump(_ t: Double = 0.15) { RunLoop.main.run(until: Date().addingTimeInterval(t)); host.layoutSubtreeIfNeeded(); host.display() }
+            func scrollView(_ v: NSView) -> NSScrollView? {
+                if let sv = v as? NSScrollView { return sv }
+                for c in v.subviews { if let r = scrollView(c) { return r } }
+                return nil
+            }
+            var failures = 0
+            func check(_ step: String) {
+                pump()
+                guard let sv = scrollView(host), let doc = sv.documentView else { print("NO SCROLLVIEW"); exit(1) }
+                let vis = sv.contentView.bounds, h = doc.frame.height
+                let flipped = doc.isFlipped
+                let bottomGap = flipped ? h - vis.maxY : vis.minY
+                let ok = abs(bottomGap) < 30
+                if !ok { failures += 1 }
+                print(ok ? "OK  " : "FAIL", step, "doc", Int(h), "visible", Int(vis.minY), "-", Int(vis.maxY), "gapToBottom", Int(bottomGap))
+            }
+            pump(0.3)
+            s.items = TranscriptLoader.load(url: url).items
+            s.loadingHistory = false
+            check("history loaded (\(s.items.count) items)")
+            pump(0.5); check("settled")
+            for turn in 1...3 {
+                s.items.append(ChatItem(id: UUID().uuidString, kind: .user(text: "message \(turn)\nsecond line", images: [])))
+                s.isRunning = true
+                check("t\(turn) sent")
+                for k in 0..<15 { s.liveThinking += String(repeating: "thinking about it \(k) ", count: 6) + "\n"; pump(0.03) }
+                check("t\(turn) thinking streamed")
+                let thought = s.liveThinking
+                s.liveThinking = ""; s.items.append(ChatItem(id: UUID().uuidString, kind: .thinking(thought)))
+                check("t\(turn) thinking committed")
+                for k in 0..<40 { s.liveText += "Word \(k) of a streaming reply with **markdown** and more text. "; if k % 8 == 7 { s.liveText += "\n\n" }; pump(0.02) }
+                check("t\(turn) text streamed")
+                let text = s.liveText
+                s.liveText = ""; s.items.append(ChatItem(id: UUID().uuidString, kind: .text(text)))
+                check("t\(turn) text committed")
+                s.isRunning = false
+                check("t\(turn) result")
+            }
+            print(failures == 0 ? "PASS" : "FAILURES \(failures)")
+            exit(failures == 0 ? 0 : 1)
+        }
         if let i = args.firstIndex(of: "--layout"), i + 1 < args.count {
             // Reports transcript rows that don't fit a 600pt-wide column (cause of text running off-screen).
             let items = TranscriptLoader.load(url: URL(fileURLWithPath: args[i + 1])).items
