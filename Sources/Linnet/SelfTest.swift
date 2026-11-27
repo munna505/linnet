@@ -66,6 +66,52 @@ enum SelfTest {
                          s.items.count, toolCount, steps, avg, p95, maxMs))
             exit(0)
         }
+        if let i = args.firstIndex(of: "--switchtest"), i + 1 < args.count {
+            // Opens saved sessions the way the sidebar does (fresh view per session, async tail load,
+            // then full load), switching between them and back, and checks the viewport ends up at the
+            // bottom with real, laid-out cells in it.
+            let urls = args[(i + 1)...].filter { !$0.hasPrefix("-") }.map { URL(fileURLWithPath: $0) }
+            let sessions = urls.map { LiveSession(id: $0.deletingPathExtension().lastPathComponent, cwd: NSHomeDirectory(), title: "t", existsOnDisk: true) }
+            let holder = SwitchHolder(session: sessions[0])
+            let host = NSHostingView(rootView: SwitchHost(holder: holder))
+            let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+            win.contentView = host
+            win.orderFront(nil)
+            func findSV(_ v: NSView) -> NSScrollView? {
+                if let sv = v as? NSScrollView { return sv }
+                for c in v.subviews { if let r = findSV(c) { return r } }
+                return nil
+            }
+            var failures = 0
+            let order = Array(sessions.indices) + Array(sessions.indices) // visit each twice (fresh, then cached)
+            for (n, idx) in order.enumerated() {
+                let s = sessions[idx]
+                holder.session = s
+                s.loadHistory(from: urls[idx])
+                for step in 0..<12 {
+                    RunLoop.main.run(until: Date().addingTimeInterval(step < 4 ? 0.02 : 0.15)); host.layoutSubtreeIfNeeded(); host.display()
+                    guard let sv = findSV(host), let tv = sv.documentView as? NSTableView else { continue }
+                    let vis = sv.contentView.bounds
+                    let h = tv.frame.height
+                    let range = tv.rows(in: tv.visibleRect)
+                    var drawn = 0
+                    for r in range.location..<(range.location + range.length) {
+                        guard let v = tv.view(atColumn: 0, row: r, makeIfNecessary: false), !v.isHidden, v.frame.height > 1 else { continue }
+                        // A cell only counts if its content is laid out to (roughly) the row height.
+                        let content = v.subviews.map(\.frame.height).max() ?? 0
+                        if v.subviews.isEmpty || content >= v.frame.height - 4 { drawn += 1 }
+                    }
+                    let gap = h - vis.maxY
+                    let ok = s.items.isEmpty || (drawn == range.length && drawn > 0 && abs(gap) < 30)
+                    if step >= 6 && !ok { failures += 1 }
+                    if step >= 6 || !ok {
+                        print(ok ? "OK  " : "BAD ", "visit", n, "step", step, "items", s.items.count, "rows", tv.numberOfRows, "doc", Int(h), "vis", Int(vis.minY), "-", Int(vis.maxY), "visibleRows", range.length, "drawn", drawn)
+                    }
+                }
+            }
+            print(failures == 0 ? "PASS" : "FAILURES \(failures)")
+            exit(failures == 0 ? 0 : 1)
+        }
         if let i = args.firstIndex(of: "--scrolltest"), i + 1 < args.count {
             // Simulates a turn (send, thinking, streaming text, final message, result) and checks
             // after each step that the transcript sits at the bottom with content in view.
@@ -212,5 +258,18 @@ enum SelfTest {
         print("FILE", (try? String(contentsOfFile: dir + "/selftest.txt", encoding: .utf8)) ?? "missing")
         s.shutdown()
         exit(0)
+    }
+}
+
+@Observable
+private final class SwitchHolder {
+    var session: LiveSession
+    init(session: LiveSession) { self.session = session }
+}
+
+private struct SwitchHost: View {
+    let holder: SwitchHolder
+    var body: some View {
+        TranscriptView(session: holder.session).id(holder.session.id)
     }
 }

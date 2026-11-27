@@ -790,6 +790,9 @@ private struct TranscriptTableView: NSViewRepresentable {
         private var lastTableHeight: CGFloat = 0
         private var stickToBottom = true
         private var isProgrammaticScroll = false
+        /// True while a trackpad/wheel gesture (including momentum and the rubber-band bounce) is in
+        /// progress. Auto-pinning to the bottom then would fight the bounce and look like jitter.
+        private var isUserScrolling = false
         private var pendingHeightRowIDs: Set<String> = []
         private var heightCheckScheduled = false
         private var observers: [NSObjectProtocol] = []
@@ -851,6 +854,30 @@ private struct TranscriptTableView: NSViewRepresentable {
                 MainActor.assumeIsolated { self?.handleBoundsChanged() }
             })
             observers.append(nc.addObserver(
+                forName: NSScrollView.willStartLiveScrollNotification,
+                object: scrollView,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.isUserScrolling = true }
+            })
+            observers.append(nc.addObserver(
+                forName: NSScrollView.didEndLiveScrollNotification,
+                object: scrollView,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.isUserScrolling = false
+                    self.handleBoundsChanged()
+                    // Catch up on growth that arrived mid-gesture.
+                    if self.stickToBottom {
+                        self.isProgrammaticScroll = true
+                        self.scrollToBottomImmediate()
+                        self.isProgrammaticScroll = false
+                    }
+                }
+            })
+            observers.append(nc.addObserver(
                 forName: NSView.frameDidChangeNotification,
                 object: tableView,
                 queue: .main
@@ -866,6 +893,7 @@ private struct TranscriptTableView: NSViewRepresentable {
             if stickToBottom && abs(h - lastTableHeight) > 0.5 { return }
             let vis = scrollView.contentView.bounds
             let isBottom = h <= vis.height || vis.maxY >= h - 60
+            if isUserScrolling && isBottom == stickToBottom { return }
             stickToBottom = isBottom
             if scrollState.atBottom != isBottom {
                 DispatchQueue.main.async { [weak self] in
@@ -945,7 +973,7 @@ private struct TranscriptTableView: NSViewRepresentable {
                 } else if forceBottom {
                     stickToBottom = true
                     scrollState.atBottom = true
-                    if animatedJump { scrollToBottomAnimated() } else { scrollToBottomImmediate() }
+                    if animatedJump { scrollToBottomAnimated() } else { scrollToBottomImmediate(force: true) }
                 }
                 return
             }
@@ -958,7 +986,7 @@ private struct TranscriptTableView: NSViewRepresentable {
                 if animatedJump {
                     scrollToBottomAnimated()
                 } else {
-                    DispatchQueue.main.async { [weak self] in self?.scrollToBottomImmediate() }
+                    DispatchQueue.main.async { [weak self] in self?.scrollToBottomImmediate(force: true) }
                 }
             }
 
@@ -1041,12 +1069,12 @@ private struct TranscriptTableView: NSViewRepresentable {
             NSAnimationContext.endGrouping()
 
             if keepBottom {
-                scrollToBottomImmediate()
+                scrollToBottomImmediate(force: forceBottom)
                 // Run once more after any deferred SwiftUI hosting layout settles.
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.stickToBottom else { return }
                     self.isProgrammaticScroll = true
-                    self.scrollToBottomImmediate()
+                    self.scrollToBottomImmediate(force: forceBottom)
                     self.isProgrammaticScroll = false
                 }
             }
@@ -1067,17 +1095,35 @@ private struct TranscriptTableView: NSViewRepresentable {
                     self.isProgrammaticScroll = false
                     self.scrollState.atBottom = true
                     self.scrollState.revealed = true
+                    self.refreshVisibleCells()
                 }
             }
         }
 
-        private func scrollToBottomImmediate() {
+        /// Make sure the rows in view are laid out and drawn after the initial jump to the bottom, so a
+        /// freshly opened session never shows an empty viewport until the user scrolls.
+        private func refreshVisibleCells() {
+            guard let tableView else { return }
+            let range = tableView.rows(in: tableView.visibleRect)
+            guard range.length > 0 else { return }
+            for r in range.location..<(range.location + range.length) {
+                guard let cell = tableView.view(atColumn: 0, row: r, makeIfNecessary: true) else { continue }
+                cell.needsLayout = true
+                cell.layoutSubtreeIfNeeded()
+                cell.needsDisplay = true
+            }
+            tableView.needsDisplay = true
+        }
+
+        private func scrollToBottomImmediate(force: Bool = false) {
             guard let scrollView, let tableView else { return }
+            if isUserScrolling && !force { return }
             tableView.layoutSubtreeIfNeeded()
             let insets = scrollView.contentInsets
             let h = tableView.bounds.height
             lastTableHeight = h
             let maxY = max(-insets.top, h + insets.bottom - scrollView.contentView.bounds.height)
+            if abs(scrollView.contentView.bounds.origin.y - maxY) < 0.5 { return }
             scrollView.contentView.scroll(to: NSPoint(x: 0, y: maxY))
             scrollView.reflectScrolledClipView(scrollView.contentView)
         }
@@ -1360,22 +1406,25 @@ private struct TranscriptTableView: NSViewRepresentable {
                 self.pendingHeightRowIDs.removeAll()
                 guard let tableView = self.tableView, !ids.isEmpty else { return }
 
+                // Compare against what heightOfRow will actually return, so a correction always
+                // converges. (Comparing against the hosting view's intrinsic size never did for text
+                // rows: it's measured at the unconstrained width, so it re-fired every runloop tick and
+                // kept re-pinning the scroll position, which made overscroll at the bottom jitter.)
                 var changed = IndexSet()
                 for rid in ids {
-                    guard let row = self.rowIDs.firstIndex(of: rid),
-                          let cell = tableView.view(atColumn: 0, row: row, makeIfNecessary: false) else { continue }
-                    let currentH = tableView.rect(ofRow: row).height - tableView.intercellSpacing.height
-                    let fittingH: CGFloat
-                    if let liveCell = cell as? HostingTableCell<TranscriptCellWrapper<LiveBlock>> {
-                        fittingH = liveCell.measuredHeight()
-                    } else if let textCell = cell as? HostingTableCell<TranscriptCellWrapper<AssistantText>> {
-                        fittingH = textCell.measuredHeight()
-                    } else if let permCell = cell as? HostingTableCell<TranscriptCellWrapper<PermissionCard>> {
-                        fittingH = permCell.measuredHeight()
-                    } else {
-                        fittingH = ceil(cell.fittingSize.height)
+                    guard let row = self.rowIDs.firstIndex(of: rid), row < self.rows.count,
+                          tableView.view(atColumn: 0, row: row, makeIfNecessary: false) != nil else { continue }
+                    switch self.rows[row] {
+                    case .live, .permission:
+                        break // measured fresh on every heightOfRow call
+                    case .item(let item):
+                        guard case .tool = item.kind else { continue } // text/user/notice/thinking are immutable
+                        let prefix = rid + ":"
+                        self.heightCache = self.heightCache.filter { !$0.key.hasPrefix(prefix) }
                     }
-                    if abs(fittingH - currentH) > 0.5 {
+                    let currentH = tableView.rect(ofRow: row).height - tableView.intercellSpacing.height
+                    let newH = self.tableView(tableView, heightOfRow: row)
+                    if abs(newH - currentH) > 0.5 {
                         changed.insert(row)
                     }
                 }
