@@ -23,9 +23,9 @@ struct LinnetApp: App {
     }
 
     private func bump(_ d: Double) {
-        let v = min(24, max(11, Theme.baseSize + d))
+        let v = min(24, max(11, ThemeSettings.shared.baseSize + d))
         UserDefaults.standard.set(v, forKey: "fontSize")
-        app.fontTick += 1
+        ThemeSettings.shared.baseSize = v
     }
 }
 
@@ -92,7 +92,9 @@ struct ProjectWindow: View {
                 // New Window) uses the last folder, falling back to ~/claude if it's gone (e.g. SSD unmounted).
                 let fm = FileManager.default
                 let folder = project ?? (fm.fileExists(atPath: app.lastFolder) ? app.lastFolder : NSHomeDirectory() + "/claude")
-                model = WindowModel(app: app, project: folder)
+                let m = WindowModel(app: app, project: folder)
+                model = m
+                app.registerWindow(m)
                 if project != nil || fm.fileExists(atPath: folder) { app.noteOpened(folder) }
             }
             if let project { app.noteOpened(project) }
@@ -101,6 +103,7 @@ struct ProjectWindow: View {
             }
             app.activeWindow = model
         }
+        .onDisappear { if let model { app.unregisterWindow(model) } }
         .onChange(of: active, initial: true) { _, a in if a == .key, let model { app.activeWindow = model } }
     }
 }
@@ -217,7 +220,6 @@ struct RootView: View {
         }
         .background(Theme.bg)
         .tint(Theme.accent)
-        .id(app.fontTick)
     }
 
     private var detail: some View {
@@ -262,19 +264,27 @@ struct RootView: View {
             if p.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
                 _ = p.loadObject(ofClass: URL.self) { url, _ in
                     guard let url else { return }
-                    DispatchQueue.main.async {
-                        if let a = Attachment.from(fileURL: url) {
-                            composer.attachments.append(a)
-                        } else {
-                            // Non-image file: insert its path, like the terminal does.
-                            composer.text += (composer.text.isEmpty ? "" : " ") + url.path
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        let attachment = Attachment.from(fileURL: url)
+                        DispatchQueue.main.async {
+                            if let a = attachment {
+                                composer.attachments.append(a)
+                            } else {
+                                // Non-image file: insert its path, like the terminal does.
+                                composer.text += (composer.text.isEmpty ? "" : " ") + url.path
+                            }
                         }
                     }
                 }
             } else if p.canLoadObject(ofClass: NSImage.self) {
                 _ = p.loadObject(ofClass: NSImage.self) { img, _ in
                     guard let img = img as? NSImage else { return }
-                    DispatchQueue.main.async { composer.add(images: [img]) }
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        let a = Attachment.from(image: img)
+                        DispatchQueue.main.async {
+                            if let a { composer.attachments.append(a) }
+                        }
+                    }
                 }
             }
         }
@@ -399,7 +409,6 @@ final class ChromeHookView: NSView {
         guard let w = window else { return }
         if w.toolbar == nil {
             let tb = NSToolbar(identifier: "main")
-            tb.showsBaselineSeparator = false
             w.toolbar = tb
         }
         w.toolbarStyle = .unifiedCompact
@@ -422,6 +431,7 @@ final class ChromeHookView: NSView {
                 }
             }
         }
+        if let observer { NotificationCenter.default.removeObserver(observer) }
         observer = NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: w, queue: .main) { [weak self] _ in self?.report() }
     }
 
@@ -476,8 +486,9 @@ struct SidebarDivider: View {
     var body: some View {
         Rectangle().fill(Theme.titlebarBorder).frame(width: 1)
             .overlay {
-                Color.clear.frame(width: 8).contentShape(Rectangle())
-                    .onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
+                CursorArea(cursor: .resizeLeftRight)
+                    .frame(width: 8)
+                    .contentShape(Rectangle())
                     .gesture(DragGesture(minimumDistance: 1)
                         .onChanged { g in
                             if start == nil { start = width }
@@ -486,5 +497,19 @@ struct SidebarDivider: View {
                         .onEnded { _ in start = nil })
             }
             .zIndex(1)
+    }
+}
+
+/// Safe AppKit cursor rect wrapper (avoids unbalanced `NSCursor.push/pop` on SwiftUI `.onHover`).
+struct CursorArea: NSViewRepresentable {
+    let cursor: NSCursor
+    func makeNSView(context: Context) -> CursorNSView { CursorNSView(cursor: cursor) }
+    func updateNSView(_ v: CursorNSView, context: Context) { v.cursor = cursor; v.window?.invalidateCursorRects(for: v) }
+    final class CursorNSView: NSView {
+        var cursor: NSCursor
+        init(cursor: NSCursor) { self.cursor = cursor; super.init(frame: .zero) }
+        required init?(coder: NSCoder) { fatalError() }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func resetCursorRects() { addCursorRect(bounds, cursor: cursor) }
     }
 }

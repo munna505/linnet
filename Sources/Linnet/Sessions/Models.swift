@@ -29,7 +29,13 @@ struct Attachment: Identifiable, Hashable {
             }
         }
         guard let png = target.representation(using: .png, properties: [:]) else { return nil }
-        return Attachment(data: png, mediaType: "image/png", thumbnail: image)
+        let thumb: NSImage
+        if target !== rep, let cg = target.cgImage {
+            thumb = NSImage(cgImage: cg, size: NSSize(width: target.pixelsWide, height: target.pixelsHigh))
+        } else {
+            thumb = image
+        }
+        return Attachment(data: png, mediaType: "image/png", thumbnail: thumb)
     }
 
     static func from(fileURL url: URL) -> Attachment? {
@@ -38,20 +44,56 @@ struct Attachment: Identifiable, Hashable {
     }
 }
 
+struct QueuedMessage: Identifiable {
+    let id = UUID()
+    let text: String
+    let attachments: [Attachment]
+}
+
 @Observable
 final class ToolCall: Identifiable {
     let id: String
     let name: String
-    var input: JSON
+    let input: JSON
     var result: String?
     var isError = false
     let parentID: String?
+    let displayName: String
+    let summary: String
+    let icon: String
+    let diffStat: String?
 
     init(id: String, name: String, input: JSON, parentID: String?) {
-        self.id = id; self.name = name; self.input = input; self.parentID = parentID
+        self.id = id
+        self.name = name
+        self.input = input
+        self.parentID = parentID
+        self.displayName = Self.formatDisplayName(name)
+        self.summary = Self.computeSummary(name: name, input: input)
+        self.icon = Self.computeIcon(name: name)
+        if name == "Edit", let o = input["old_string"] as? String, let n = input["new_string"] as? String {
+            self.diffStat = "+\(Self.lineCount(n)) −\(Self.lineCount(o))"
+        } else {
+            self.diffStat = nil
+        }
     }
 
-    var summary: String {
+    static func formatDisplayName(_ name: String) -> String {
+        if name.hasPrefix("mcp__") {
+            let parts = name.split(separator: "_", omittingEmptySubsequences: true)
+            return parts.last.map(String.init) ?? name
+        }
+        return name
+    }
+
+    private static func lineCount(_ s: String) -> Int {
+        guard !s.isEmpty else { return 0 }
+        var n = 1
+        for u in s.utf8 where u == 0x0A { n += 1 }
+        return n
+    }
+
+    private static func computeSummary(name: String, input: JSON) -> String {
         func s(_ k: String) -> String? { input[k] as? String }
         switch name {
         case "Bash": return s("description") ?? s("command") ?? ""
@@ -69,15 +111,7 @@ final class ToolCall: Identifiable {
         }
     }
 
-    var displayName: String {
-        if name.hasPrefix("mcp__") {
-            let parts = name.split(separator: "_", omittingEmptySubsequences: true)
-            return parts.last.map(String.init) ?? name
-        }
-        return name
-    }
-
-    var icon: String {
+    private static func computeIcon(name: String) -> String {
         switch name {
         case "Bash": return "terminal"
         case "Read": return "doc.text"

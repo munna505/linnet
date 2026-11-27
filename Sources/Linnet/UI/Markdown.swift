@@ -5,33 +5,36 @@ enum MDBlock: Hashable {
     case heading(Int, String)
     case paragraph(String)
     case code(lang: String, body: String)
-    case bullet([(String)], ordered: Bool)
+    case bullet([String], ordered: Bool)
     case quote(String)
     case table([[String]])
     case rule
-
-    static func == (a: MDBlock, b: MDBlock) -> Bool { a.hashValue == b.hashValue }
-    func hash(into h: inout Hasher) {
-        switch self {
-        case .heading(let l, let s): h.combine(0); h.combine(l); h.combine(s)
-        case .paragraph(let s): h.combine(1); h.combine(s)
-        case .code(let l, let b): h.combine(2); h.combine(l); h.combine(b)
-        case .bullet(let items, let o): h.combine(3); h.combine(items); h.combine(o)
-        case .quote(let s): h.combine(4); h.combine(s)
-        case .table(let r): h.combine(5); h.combine(r)
-        case .rule: h.combine(6)
-        }
-    }
 }
 
 final class MDCache {
     static let shared = MDCache()
-    private let cache = NSCache<NSString, Box>()
-    final class Box { let v: [MDBlock]; init(_ v: [MDBlock]) { self.v = v } }
+    private let blocksCache = NSCache<NSString, Box<[MDBlock]>>()
+    private let inlineCache = NSCache<NSString, Box<AttributedString>>()
+
+    final class Box<T> { let v: T; init(_ v: T) { self.v = v } }
+
+    init() {
+        blocksCache.countLimit = 2000
+        inlineCache.countLimit = 10000
+    }
+
     func blocks(_ s: String) -> [MDBlock] {
-        if let b = cache.object(forKey: s as NSString) { return b.v }
+        if let b = blocksCache.object(forKey: s as NSString) { return b.v }
         let v = MDParser.parse(s)
-        cache.setObject(Box(v), forKey: s as NSString)
+        blocksCache.setObject(Box(v), forKey: s as NSString)
+        return v
+    }
+
+    func inline(_ s: String, size: CGFloat) -> AttributedString {
+        let key = "\(Int((size * 2).rounded())):\(s)" as NSString
+        if let b = inlineCache.object(forKey: key) { return b.v }
+        let v = MDParser.buildInline(s, size: size)
+        inlineCache.setObject(Box(v), forKey: key)
         return v
     }
 }
@@ -91,17 +94,16 @@ enum MDParser {
                 }
                 out.append(.quote(q.joined(separator: "\n"))); continue
             }
-            if isBullet(t) != nil {
+            if let ordered = isBullet(t) {
                 flushPara()
-                let ordered = isBullet(t)!
                 var items: [String] = []
                 while i < lines.count {
                     let l = lines[i]
                     let lt = l.trimmingCharacters(in: .whitespaces)
-                    if let _ = isBullet(lt) {
+                    if let itemOrdered = isBullet(lt), itemOrdered == ordered {
                         let indent = l.prefix(while: { $0 == " " }).count / 2
                         items.append(String(repeating: "  ", count: indent) + stripBullet(lt))
-                    } else if !lt.isEmpty, l.hasPrefix("  "), !items.isEmpty {
+                    } else if !lt.isEmpty, l.hasPrefix("  "), !items.isEmpty, isBullet(lt) == nil {
                         items[items.count - 1] += " " + lt
                     } else { break }
                     i += 1
@@ -131,13 +133,17 @@ enum MDParser {
         return digits + ". " + t.dropFirst(digits.count + 2)
     }
 
-    static func inline(_ s: String) -> AttributedString {
+    static func inline(_ s: String, size: CGFloat = Theme.baseSize) -> AttributedString {
+        MDCache.shared.inline(s, size: size)
+    }
+
+    static func buildInline(_ s: String, size: CGFloat) -> AttributedString {
         var a = (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(s)
         for run in a.runs {
             if let intent = run.inlinePresentationIntent {
                 if intent.contains(.code) {
                     a[run.range].foregroundColor = Theme.accent2
-                    a[run.range].font = Theme.mono(Theme.baseSize - 1)
+                    a[run.range].font = Theme.mono(max(10, size - 1))
                     a[run.range].backgroundColor = Theme.surface2
                 }
                 if intent.contains(.stronglyEmphasized) {
@@ -151,17 +157,67 @@ enum MDParser {
         }
         return a
     }
+
+    /// Splits a streaming markdown string at the last blank line outside of a fenced code block
+    /// so settled blocks can be cached while only the trailing block re-parses per delta.
+    static func splitStreaming(_ src: String) -> (settled: String, tail: String) {
+        var fence: String?
+        var lastBoundary: String.Index?
+        var idx = src.startIndex
+        while idx < src.endIndex {
+            let lineEnd = src[idx...].firstIndex(of: "\n") ?? src.endIndex
+            let line = src[idx..<lineEnd]
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if let f = fence {
+                if trimmed.hasPrefix(f) { fence = nil }
+            } else if trimmed.hasPrefix("```") {
+                fence = "```"
+            } else if trimmed.hasPrefix("~~~") {
+                fence = "~~~"
+            } else if trimmed.isEmpty, lineEnd < src.endIndex {
+                let after = src.index(after: lineEnd)
+                if after < src.endIndex { lastBoundary = after }
+            }
+            if lineEnd == src.endIndex { break }
+            idx = src.index(after: lineEnd)
+        }
+        guard let b = lastBoundary else { return ("", src) }
+        return (String(src[..<b]), String(src[b...]))
+    }
 }
 
-struct MarkdownView: View {
+struct StreamingMarkdownView: View {
     let text: String
     var size: CGFloat = Theme.baseSize
+
+    var body: some View {
+        let parts = MDParser.splitStreaming(text)
+        VStack(alignment: .leading, spacing: parts.settled.isEmpty || parts.tail.isEmpty ? 0 : size * 0.9) {
+            if !parts.settled.isEmpty {
+                MarkdownView(text: parts.settled, size: size, useCache: true).equatable()
+            }
+            if !parts.tail.isEmpty {
+                MarkdownView(text: parts.tail, size: size, useCache: false)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct MarkdownView: View, Equatable {
+    let text: String
+    var size: CGFloat = Theme.baseSize
+    var useCache: Bool = true
+
+    static func == (lhs: MarkdownView, rhs: MarkdownView) -> Bool {
+        lhs.text == rhs.text && lhs.size == rhs.size && lhs.useCache == rhs.useCache
+    }
 
     /// ~1.5× line height, like Cursor's chat (SF's natural line height is ~1.2× the point size).
     private var leading: CGFloat { (size * 0.38).rounded() }
 
     var body: some View {
-        let blocks = MDCache.shared.blocks(text)
+        let blocks = useCache ? MDCache.shared.blocks(text) : MDParser.parse(text)
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { i, b in
                 block(b)
@@ -189,14 +245,15 @@ struct MarkdownView: View {
     @ViewBuilder func block(_ b: MDBlock) -> some View {
         switch b {
         case .heading(let l, let s):
-            Text(MDParser.inline(s))
-                .font(Theme.bold(headingSize(l)))
+            let hSize = headingSize(l)
+            Text(MDParser.inline(s, size: hSize))
+                .font(Theme.bold(hSize))
                 .foregroundStyle(Theme.text)
                 .lineSpacing(leading * 0.6)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
         case .paragraph(let s):
-            Text(MDParser.inline(s))
+            Text(MDParser.inline(s, size: size))
                 .font(Theme.font(size))
                 .foregroundStyle(Theme.text)
                 .lineSpacing(leading)
@@ -208,20 +265,20 @@ struct MarkdownView: View {
             VStack(alignment: .leading, spacing: size * 0.5) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, it in
                     let indent = it.prefix(while: { $0 == " " }).count / 2
-                    var body = it.trimmingCharacters(in: .whitespaces)
-                    let marker: String = {
-                        guard ordered else { return indent == 0 ? "•" : "◦" }
-                        let digits = body.prefix(while: \.isNumber)
-                        body = String(body.dropFirst(digits.count + 2))   // "12. " → marker, rest is the text
-                        return digits + "."
+                    let trimmed = it.trimmingCharacters(in: .whitespaces)
+                    let parsed: (marker: String, body: String) = {
+                        guard ordered else { return (indent == 0 ? "•" : "◦", trimmed) }
+                        let digits = trimmed.prefix(while: \.isNumber)
+                        let drop = min(trimmed.count, digits.count + 2)
+                        return (digits + ".", String(trimmed.dropFirst(drop)))
                     }()
                     // Hanging indent: wrapped lines align with the text, not the marker.
                     HStack(alignment: .firstTextBaseline, spacing: 0) {
-                        Text(marker)
+                        Text(parsed.marker)
                             .foregroundStyle(ordered ? Theme.dim : Theme.faint)
                             .frame(width: ordered ? size * 1.6 : size * 1.1, alignment: ordered ? .trailing : .center)
                             .padding(.trailing, size * 0.45)
-                        Text(MDParser.inline(body)).foregroundStyle(Theme.text)
+                        Text(MDParser.inline(parsed.body, size: size)).foregroundStyle(Theme.text)
                             .lineSpacing(leading)
                             .textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
@@ -233,7 +290,7 @@ struct MarkdownView: View {
         case .quote(let s):
             HStack(spacing: 12) {
                 RoundedRectangle(cornerRadius: 1).fill(Theme.border).frame(width: 3)
-                Text(MDParser.inline(s)).font(Theme.font(size)).foregroundStyle(Theme.dim)
+                Text(MDParser.inline(s, size: size)).font(Theme.font(size)).foregroundStyle(Theme.dim)
                     .lineSpacing(leading)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
@@ -255,7 +312,7 @@ struct TableBlock: View {
                 ForEach(Array(rows.enumerated()), id: \.offset) { r, row in
                     GridRow {
                         ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
-                            Text(MDParser.inline(cell))
+                            Text(MDParser.inline(cell, size: size))
                                 .font(r == 0 ? Theme.bold(size) : Theme.font(size))
                                 .foregroundStyle(r == 0 ? Color.white : Theme.text)
                                 .textSelection(.enabled)

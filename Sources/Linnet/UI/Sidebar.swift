@@ -6,7 +6,7 @@ struct Sidebar: View {
     private var app: AppModel { win.app }
     @State private var query = ""
     @State private var collapsed: Set<String> = []
-    @State private var hoveredID: String?
+    @State private var expandedGroups: Set<String> = []
     @State private var archiveOpen = false
     @State private var pendingDelete: SessionMeta?
     @State private var pickerOpen = false
@@ -15,6 +15,12 @@ struct Sidebar: View {
     @State private var scrollTrigger = 0
     @FocusState private var pickerFocused: Bool
     @State private var clickMonitor = PickerClickMonitor()
+
+    private static let relFormatter: RelativeDateTimeFormatter = {
+        let f = RelativeDateTimeFormatter()
+        f.unitsStyle = .abbreviated
+        return f
+    }()
 
     private var words: [String] {
         query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
@@ -53,7 +59,7 @@ struct Sidebar: View {
     /// Sessions that were just created and aren't on disk yet.
     private var unsaved: [LiveSession] {
         let known = Set(app.index.sessions.map(\.id))
-        return app.open.values.filter { !known.contains($0.id) && !app.archived.contains($0.id) && win.belongs($0.cwd) }.sorted { $0.title < $1.title }
+        return app.open.values.filter { !known.contains($0.id) && !app.archived.contains($0.id) && win.belongs($0.cwd) }.sorted { $0.createdAt > $1.createdAt }
     }
 
     var body: some View {
@@ -89,6 +95,8 @@ struct Sidebar: View {
             projectPicker
                 .padding(.horizontal, 12).padding(.top, 8)
 
+            let currentGroups = groups
+            let currentArch = archivedList
             ZStack(alignment: .top) {
                 VStack(spacing: 0) {
                     HStack(spacing: 6) {
@@ -103,7 +111,7 @@ struct Sidebar: View {
                     .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, words.isEmpty ? 10 : 4)
 
                     if !words.isEmpty {
-                        let n = groups.reduce(0) { $0 + $1.sessions.count }
+                        let n = currentGroups.reduce(0) { $0 + $1.sessions.count } + currentArch.count
                         Text((n == 1 ? "1 match" : "\(n) matches") + (app.index.searchReady ? "" : " · indexing chats…"))
                             .font(Theme.font(Theme.baseSize - 3))
                             .foregroundStyle(Theme.faint)
@@ -116,7 +124,7 @@ struct Sidebar: View {
                             ForEach(unsaved) { s in
                                 row(id: s.id, title: s.title, subtitle: "new", running: s.isRunning) { win.selectedID = s.id }
                             }
-                            ForEach(groups, id: \.cwd) { g in
+                            ForEach(currentGroups, id: \.cwd) { g in
                                 // A folder window only ever has one group, and the title bar already names it.
                                 let showHeader = win.project == nil
                                 let isCollapsed = showHeader && collapsed.contains(g.cwd)
@@ -148,14 +156,24 @@ struct Sidebar: View {
                                     }
                                 }
                                 if !isCollapsed {
-                                    ForEach(g.sessions.prefix(words.isEmpty ? 30 : g.sessions.count)) { s in
+                                    let showAll = !words.isEmpty || expandedGroups.contains(g.cwd)
+                                    let limit = showAll ? g.sessions.count : 30
+                                    ForEach(g.sessions.prefix(limit)) { s in
                                         row(id: s.id, title: app.title(for: s),
                                             subtitle: relative(s.modified), running: app.open[s.id]?.isRunning ?? false) { win.select(s) }
                                     }
+                                    if !showAll && g.sessions.count > 30 {
+                                        Button("Show all \(g.sessions.count) chats") {
+                                            expandedGroups.insert(g.cwd)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .font(Theme.font(Theme.baseSize - 3))
+                                        .foregroundStyle(Theme.faint)
+                                        .padding(.horizontal, 12).padding(.vertical, 6)
+                                    }
                                 }
                             }
-                            let arch = archivedList
-                            if !arch.isEmpty {
+                            if !currentArch.isEmpty {
                                 Button {
                                     withAnimation(.spring(duration: 0.25)) { archiveOpen.toggle() }
                                 } label: {
@@ -165,7 +183,7 @@ struct Sidebar: View {
                                             .rotationEffect(.degrees(archiveOpen ? 90 : 0))
                                         Text("ARCHIVED").font(Theme.bold(Theme.baseSize - 3)).tracking(0.8)
                                         Spacer()
-                                        Text("\(arch.count)").font(Theme.font(Theme.baseSize - 3))
+                                        Text("\(currentArch.count)").font(Theme.font(Theme.baseSize - 3))
                                     }
                                     .foregroundStyle(Theme.dim)
                                     .padding(.horizontal, 10).padding(.top, 16).padding(.bottom, 4)
@@ -174,7 +192,7 @@ struct Sidebar: View {
                                 .buttonStyle(.plain)
                                 if archiveOpen {
                                     // Distinct identity from the main list so the lazy stack doesn't reuse the un-archived row.
-                                    ForEach(arch, id: \.archiveKey) { s in
+                                    ForEach(currentArch, id: \.archiveKey) { s in
                                         row(id: s.id, title: app.title(for: s), subtitle: relative(s.modified),
                                             running: app.open[s.id]?.isRunning ?? false, archived: s) { win.select(s) }
                                             .id(s.archiveKey)
@@ -406,6 +424,44 @@ struct Sidebar: View {
         .help(win.project.map { "Switch project folder (\($0))" } ?? "Switch project folder")
     }
 
+    private func row(id: String, title: String, subtitle: String, running: Bool, archived: SessionMeta? = nil, action: @escaping () -> Void) -> some View {
+        SidebarRow(
+            id: id,
+            title: title,
+            subtitle: subtitle,
+            running: running,
+            selected: win.selectedID == id,
+            isOpen: app.open[id] != nil,
+            archived: archived,
+            action: action,
+            onClose: { win.close(id) },
+            onArchive: { withAnimation(.easeOut(duration: 0.15)) { win.archive(id) } },
+            onUnarchive: { withAnimation(.easeOut(duration: 0.15)) { app.unarchive(id) } },
+            onRequestDelete: { pendingDelete = $0 }
+        )
+    }
+
+    private func relative(_ d: Date) -> String {
+        Self.relFormatter.localizedString(for: d, relativeTo: .now)
+    }
+}
+
+struct SidebarRow: View {
+    let id: String
+    let title: String
+    let subtitle: String
+    let running: Bool
+    let selected: Bool
+    let isOpen: Bool
+    let archived: SessionMeta?
+    let action: () -> Void
+    let onClose: () -> Void
+    let onArchive: () -> Void
+    let onUnarchive: () -> Void
+    let onRequestDelete: (SessionMeta) -> Void
+
+    @State private var hover = false
+
     private func iconButton(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol).font(.system(size: 12, weight: .light)).foregroundStyle(Theme.dim)
@@ -414,13 +470,12 @@ struct Sidebar: View {
         .buttonStyle(.plain).help(help)
     }
 
-    private func row(id: String, title: String, subtitle: String, running: Bool, archived: SessionMeta? = nil, action: @escaping () -> Void) -> some View {
-        let selected = win.selectedID == id
-        return HStack(spacing: 8) {
+    var body: some View {
+        HStack(spacing: 8) {
             ZStack {
                 if running { BloomSpinner(size: 12) }
                 else {
-                    Circle().fill(app.open[id] != nil ? Theme.accent.opacity(0.8) : Theme.faint.opacity(0.0))
+                    Circle().fill(isOpen ? Theme.accent.opacity(0.8) : Theme.faint.opacity(0.0))
                         .frame(width: 5, height: 5)
                 }
             }
@@ -432,16 +487,12 @@ struct Sidebar: View {
                 Text(subtitle).font(Theme.font(Theme.baseSize - 3)).foregroundStyle(Theme.faint)
             }
             Spacer(minLength: 0)
-            if hoveredID == id {
+            if hover {
                 if let meta = archived {
-                    iconButton("arrow.uturn.backward", help: "Restore") {
-                        withAnimation(.easeOut(duration: 0.15)) { app.unarchive(id) }
-                    }
-                    DeleteIconButton { pendingDelete = meta }
+                    iconButton("arrow.uturn.backward", help: "Restore", action: onUnarchive)
+                    DeleteIconButton { onRequestDelete(meta) }
                 } else {
-                    iconButton("archivebox", help: "Archive") {
-                        withAnimation(.easeOut(duration: 0.15)) { win.archive(id) }
-                    }
+                    iconButton("archivebox", help: "Archive", action: onArchive)
                 }
             }
         }
@@ -456,27 +507,19 @@ struct Sidebar: View {
             }
         }
         .hoverHighlight()
-        .onHover { h in
-            if h { hoveredID = id } else if hoveredID == id { hoveredID = nil }
-        }
+        .onHover { hover = $0 }
         .contentShape(Rectangle())
         .onTapGesture(perform: action)
         .contextMenu {
-            if app.open[id] != nil { Button("Close session") { win.close(id) } }
+            if isOpen { Button("Close session", action: onClose) }
             if let meta = archived {
-                Button("Restore") { app.unarchive(id) }
-                Button("Delete Permanently…") { pendingDelete = meta }
+                Button("Restore", action: onUnarchive)
+                Button("Delete Permanently…") { onRequestDelete(meta) }
             } else {
-                Button("Archive") { win.archive(id) }
+                Button("Archive", action: onArchive)
             }
         }
         .animation(.easeOut(duration: 0.15), value: selected)
-    }
-
-    private func relative(_ d: Date) -> String {
-        let f = RelativeDateTimeFormatter()
-        f.unitsStyle = .abbreviated
-        return f.localizedString(for: d, relativeTo: .now)
     }
 }
 
@@ -636,13 +679,19 @@ final class PickerClickMonitor {
 
 struct AnchorView: NSViewRepresentable {
     let assign: (NSView) -> Void
+    final class Coordinator { weak var assigned: NSView? }
+    func makeCoordinator() -> Coordinator { Coordinator() }
     func makeNSView(context: Context) -> NSView {
         let v = NSView()
+        context.coordinator.assigned = v
         DispatchQueue.main.async { assign(v) }
         return v
     }
     func updateNSView(_ v: NSView, context: Context) {
-        DispatchQueue.main.async { assign(v) }
+        if context.coordinator.assigned !== v {
+            context.coordinator.assigned = v
+            DispatchQueue.main.async { assign(v) }
+        }
     }
 }
 

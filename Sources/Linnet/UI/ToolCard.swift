@@ -2,8 +2,16 @@ import SwiftUI
 
 struct ToolCard: View {
     let tool: ToolCall
-    @State private var open = false
-    @State private var showAll = false
+    var externalOpen: Bool? = nil
+    var externalShowAllResult: Bool? = nil
+    var externalShowAllDiff: Bool? = nil
+    var onToggleOpen: (() -> Void)? = nil
+    var onShowAllResult: (() -> Void)? = nil
+    var onShowAllDiff: (() -> Void)? = nil
+
+    @State private var localOpen = false
+
+    private var open: Bool { externalOpen ?? localOpen }
 
     private var statusColor: Color {
         if tool.result == nil { return Theme.accent2 }
@@ -12,7 +20,13 @@ struct ToolCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Button { withAnimation(.spring(duration: 0.3)) { open.toggle() } } label: {
+            Button {
+                if let onToggleOpen {
+                    onToggleOpen()
+                } else {
+                    withAnimation(.spring(duration: 0.3)) { localOpen.toggle() }
+                }
+            } label: {
                 HStack(spacing: 10) {
                     ZStack {
                         Circle().fill(statusColor.opacity(0.15)).frame(width: 24, height: 24)
@@ -29,7 +43,7 @@ struct ToolCard: View {
                     Spacer(minLength: 8)
                     if tool.result == nil {
                         ProgressView().controlSize(.mini).tint(Theme.accent2)
-                    } else if let diff = diffStat {
+                    } else if let diff = tool.diffStat {
                         Text(diff).font(Theme.mono(Theme.baseSize - 3)).foregroundStyle(Theme.dim)
                     }
                     Image(systemName: "chevron.right")
@@ -43,43 +57,91 @@ struct ToolCard: View {
             .buttonStyle(.plain)
 
             if open {
-                VStack(alignment: .leading, spacing: 10) {
-                    detail
-                    if let r = tool.result, !r.isEmpty {
-                        let lines = r.split(separator: "\n", omittingEmptySubsequences: false)
-                        let shown = showAll ? r : lines.prefix(30).joined(separator: "\n")
-                        Text(shown)
-                            .font(Theme.mono(Theme.baseSize - 3))
-                            .foregroundStyle(tool.isError ? Theme.red : Theme.dim)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(10)
-                            .background(RoundedRectangle(cornerRadius: 8).fill(Theme.well))
-                        if lines.count > 30 && !showAll {
-                            Button("Show all \(lines.count) lines") { showAll = true }
-                                .buttonStyle(.plain)
-                                .font(Theme.font(Theme.baseSize - 3))
-                                .foregroundStyle(Theme.accent)
-                        }
-                    }
-                }
+                ToolCardDetailView(
+                    tool: tool,
+                    externalShowAllResult: externalShowAllResult,
+                    externalShowAllDiff: externalShowAllDiff,
+                    onShowAllResult: onShowAllResult,
+                    onShowAllDiff: onShowAllDiff
+                )
                 .padding(.horizontal, 12).padding(.bottom, 12)
-                .transition(.opacity)
             }
         }
         .background(RoundedRectangle(cornerRadius: 10).fill(Theme.surface))
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.border))
     }
+}
 
-    private var diffStat: String? {
-        guard tool.name == "Edit", let o = tool.input["old_string"] as? String, let n = tool.input["new_string"] as? String else { return nil }
-        let a = o.split(separator: "\n").count, b = n.split(separator: "\n").count
-        return "+\(b) −\(a)"
+struct ToolCardDetailView: View {
+    let tool: ToolCall
+    var externalShowAllResult: Bool? = nil
+    var externalShowAllDiff: Bool? = nil
+    var onShowAllResult: (() -> Void)? = nil
+    var onShowAllDiff: (() -> Void)? = nil
+    @State private var localShowAll = false
+
+    private var showAll: Bool { externalShowAllResult ?? localShowAll }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            detail
+            if let r = tool.result, !r.isEmpty {
+                let preview = showAll ? (text: r, extraLines: 0, totalLines: 0, charTruncated: false)
+                                      : Self.previewLines(r, limit: 30, maxChars: 6000)
+                Text(preview.text)
+                    .font(Theme.mono(Theme.baseSize - 3))
+                    .foregroundStyle(tool.isError ? Theme.red : Theme.dim)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Theme.well))
+                if !showAll && (preview.extraLines > 0 || preview.charTruncated) {
+                    let label = preview.extraLines > 0
+                        ? "Show all \(preview.totalLines) lines"
+                        : "Show full output"
+                    Button(label) {
+                        if let onShowAllResult { onShowAllResult() } else { localShowAll = true }
+                    }
+                    .buttonStyle(.plain)
+                    .font(Theme.font(Theme.baseSize - 3))
+                    .foregroundStyle(Theme.accent)
+                }
+            }
+        }
+    }
+
+    private static func previewLines(_ s: String, limit: Int, maxChars: Int) -> (text: String, extraLines: Int, totalLines: Int, charTruncated: Bool) {
+        var count = 0
+        var cutIndex: String.UTF8View.Index?
+        let utf8 = s.utf8
+        var i = utf8.startIndex
+        var bytes = 0
+        var maxCharCut: String.UTF8View.Index?
+        while i < utf8.endIndex {
+            if utf8[i] == 0x0A {
+                count += 1
+                if count == limit && cutIndex == nil { cutIndex = i }
+            }
+            bytes += 1
+            i = utf8.index(after: i)
+            if bytes == maxChars && maxCharCut == nil { maxCharCut = i }
+        }
+        let total = count + 1
+        let effectiveCut: String.UTF8View.Index?
+        switch (cutIndex, maxCharCut) {
+        case let (a?, b?): effectiveCut = a < b ? a : b
+        case let (a?, nil): effectiveCut = a
+        case let (nil, b?): effectiveCut = b
+        case (nil, nil): effectiveCut = nil
+        }
+        guard let effectiveCut else { return (s, 0, total, false) }
+        let shownText = String(decoding: utf8[..<effectiveCut], as: UTF8.self)
+        return (shownText, max(0, total - limit), total, maxCharCut != nil && cutIndex == nil)
     }
 
     @ViewBuilder private var detail: some View {
         if tool.name == "Edit", let o = tool.input["old_string"] as? String, let n = tool.input["new_string"] as? String {
-            DiffView(old: o, new: n)
+            DiffView(old: o, new: n, externalShowAll: externalShowAllDiff, onShowAll: onShowAllDiff)
         } else if tool.name == "Write", let c = tool.input["content"] as? String {
             CodeBlock(lang: ((tool.input["file_path"] as? String) as NSString?)?.pathExtension ?? "", code: String(c.prefix(6000)), size: Theme.baseSize - 2)
         } else if tool.name == "Bash", let c = tool.input["command"] as? String {
@@ -97,28 +159,68 @@ struct ToolCard: View {
 struct DiffView: View {
     let old: String
     let new: String
+    var externalShowAll: Bool? = nil
+    var onShowAll: (() -> Void)? = nil
+    @State private var localShowAll = false
+    private let limit = 120
+
+    private var showAll: Bool { externalShowAll ?? localShowAll }
+
     var body: some View {
         let o = old.split(separator: "\n", omittingEmptySubsequences: false)
         let n = new.split(separator: "\n", omittingEmptySubsequences: false)
-        ScrollView(.horizontal, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(o.enumerated()), id: \.offset) { _, l in line("−", String(l), Theme.red) }
-                ForEach(Array(n.enumerated()), id: \.offset) { _, l in line("+", String(l), Theme.green) }
+        let truncated = !showAll && (o.count > limit || n.count > limit)
+        let shownO = truncated ? o.prefix(limit) : o[...]
+        let shownN = truncated ? n.prefix(limit) : n[...]
+        VStack(alignment: .leading, spacing: 6) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 0) {
+                    if !shownO.isEmpty {
+                        diffBlock(sign: "−", lines: shownO, color: Theme.red)
+                    }
+                    if !shownN.isEmpty {
+                        diffBlock(sign: "+", lines: shownN, color: Theme.green)
+                    }
+                }
+                .padding(.vertical, 6)
             }
-            .padding(.vertical, 6)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Theme.well))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.border))
+            if truncated {
+                Button("Show full diff (\(o.count + n.count) lines)") {
+                    if let onShowAll { onShowAll() } else { localShowAll = true }
+                }
+                .buttonStyle(.plain)
+                .font(Theme.font(Theme.baseSize - 3))
+                .foregroundStyle(Theme.accent)
+            }
         }
-        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.well))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.border))
     }
-    private func line(_ sign: String, _ s: String, _ c: Color) -> some View {
-        HStack(spacing: 8) {
-            Text(sign).foregroundStyle(c)
-            Text(s.isEmpty ? " " : s).foregroundStyle(Theme.text).textSelection(.enabled)
+
+    private func diffBlock(sign: String, lines: ArraySlice<Substring>, color: Color) -> some View {
+        Text(Self.attributedLines(sign: sign, lines: lines, color: color))
+            .font(Theme.mono(Theme.baseSize - 3))
+            .lineSpacing(2)
+            .textSelection(.enabled)
+            .fixedSize(horizontal: true, vertical: true)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 3)
+            .frame(minWidth: 600, alignment: .leading)
+            .background(color.opacity(0.08))
+    }
+
+    private static func attributedLines(sign: String, lines: ArraySlice<Substring>, color: Color) -> AttributedString {
+        var result = AttributedString()
+        for (idx, line) in lines.enumerated() {
+            if idx > 0 { result.append(AttributedString("\n")) }
+            var prefix = AttributedString("\(sign)  ")
+            prefix.foregroundColor = color
+            result.append(prefix)
+            var body = AttributedString(line.isEmpty ? " " : String(line))
+            body.foregroundColor = Theme.text
+            result.append(body)
         }
-        .font(Theme.mono(Theme.baseSize - 3))
-        .padding(.horizontal, 10).padding(.vertical, 1)
-        .frame(minWidth: 600, alignment: .leading)
-        .background(c.opacity(0.08))
+        return result
     }
 }
 
@@ -149,7 +251,7 @@ struct PermissionCard: View {
                     pill("Always allow", key: "⌘↩", color: Theme.green, filled: false) { session.answerPermission(allow: true, always: true) }
                         .keyboardShortcut(.return, modifiers: .command)
                 }
-                pill("Deny", key: "⌫", color: Theme.red, filled: false) { session.answerPermission(allow: false) }
+                pill("Deny", key: "⌘⌫", color: Theme.red, filled: false) { session.answerPermission(allow: false) }
                     .keyboardShortcut(.delete, modifiers: .command)
             }
         }

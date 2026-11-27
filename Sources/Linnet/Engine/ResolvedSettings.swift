@@ -25,15 +25,22 @@ final class ResolvedSettings {
             guard let cli = CLILocator.resolve() else { return }
             let p = Process(), inp = Pipe(), out = Pipe()
             p.executableURL = URL(fileURLWithPath: cli.binary)
-            p.arguments = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
+            p.arguments = ["-p", "--input-format", "stream-json", "--output-format", "stream-json",
+                           "--verbose", "--strict-mcp-config", "--disable-slash-commands"]
             p.currentDirectoryURL = URL(fileURLWithPath: cwd)
             p.environment = cli.environment
             p.standardInput = inp; p.standardOutput = out; p.standardError = FileHandle.nullDevice
             guard (try? p.run()) != nil else { return }
+            ProcessRegistry.shared.register(p)
+            defer {
+                ProcessRegistry.shared.unregister(p)
+                if p.isRunning { ProcessRegistry.terminateTree(p) }
+            }
             let req = #"{"type":"control_request","request_id":"cn-settings","request":{"subtype":"get_settings"}}"# + "\n"
             try? inp.fileHandleForWriting.write(contentsOf: Data(req.utf8))
-            let killer = DispatchWorkItem { if p.isRunning { p.terminate() } }
+            let killer = DispatchWorkItem { if p.isRunning { ProcessRegistry.terminateTree(p) } }
             DispatchQueue.global().asyncAfter(deadline: .now() + 20, execute: killer)
+            defer { killer.cancel() }
             var buf = Data()
             while true {
                 let d = out.fileHandleForReading.availableData
@@ -45,7 +52,7 @@ final class ResolvedSettings {
                        let applied = Self.applied(from: o) {
                         DispatchQueue.main.async { self.apply(applied) }
                         try? inp.fileHandleForWriting.close()
-                        p.terminate(); killer.cancel(); return
+                        return
                     }
                 }
             }

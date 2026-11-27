@@ -146,7 +146,12 @@ struct AgentRow: View {
             StatusDot(status: agent.status).padding(.top, 6)
             VStack(alignment: .leading, spacing: 3) {
                 Text(agent.description).font(Theme.bold(Theme.baseSize - 2)).lineLimit(1)
-                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                if agent.status == .running {
+                    TimelineView(.periodic(from: .now, by: 1)) { _ in
+                        Text(AgentFormat.line(agent))
+                            .font(Theme.font(Theme.baseSize - 4)).foregroundStyle(Theme.faint).lineLimit(1)
+                    }
+                } else {
                     Text(AgentFormat.line(agent))
                         .font(Theme.font(Theme.baseSize - 4)).foregroundStyle(Theme.faint).lineLimit(1)
                 }
@@ -193,6 +198,7 @@ struct AgentDetailView: View {
     @State private var detail = AgentDetail()
     @State private var showPrompt = false
     @State private var showTools = false
+    @State private var lastFileStamp: String?
 
     private var dir: URL { AgentFiles.dir(cwd: session.cwd, sessionID: session.id) }
 
@@ -213,7 +219,13 @@ struct AgentDetailView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text([agent.status.label, agent.agentType, agent.model.map { ModelOption.label(for: $0) },
                               agent.isBackground ? "background" : "foreground"].compactMap { $0 }.joined(separator: " · "))
-                        TimelineView(.periodic(from: .now, by: 1)) { _ in
+                        if agent.status == .running {
+                            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                                Text([agent.started != .distantPast ? AgentFormat.duration(agent.duration) : nil,
+                                      agent.tokens > 0 ? AgentFormat.tokens(agent.tokens) : (detail.tokens > 0 ? AgentFormat.tokens(detail.tokens) : nil)]
+                                    .compactMap { $0 }.joined(separator: " · "))
+                            }
+                        } else {
                             Text([agent.started != .distantPast ? AgentFormat.duration(agent.duration) : nil,
                                   agent.tokens > 0 ? AgentFormat.tokens(agent.tokens) : (detail.tokens > 0 ? AgentFormat.tokens(detail.tokens) : nil)]
                                 .compactMap { $0 }.joined(separator: " · "))
@@ -277,7 +289,8 @@ struct AgentDetailView: View {
     private func reload() async {
         let dir = self.dir
         let a = agent
-        let d: AgentDetail = await Task.detached(priority: .userInitiated) {
+        let prevStamp = lastFileStamp
+        let result: (detail: AgentDetail?, stamp: String?) = await Task.detached(priority: .userInitiated) {
             var aid = a.agentID
             if aid == nil {
                 // Foreground agents don't report their id until they finish; find it via the meta file.
@@ -290,10 +303,15 @@ struct AgentDetailView: View {
                     }
                 }
             }
-            guard let aid else { return AgentDetail() }
-            return AgentFiles.loadDetail(url: dir.appendingPathComponent("agent-\(aid).jsonl"))
+            guard let aid else { return (AgentDetail(), nil) }
+            let url = dir.appendingPathComponent("agent-\(aid).jsonl")
+            let vals = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+            let stamp = "\(vals?.contentModificationDate?.timeIntervalSinceReferenceDate ?? 0):\(vals?.fileSize ?? 0)"
+            if stamp == prevStamp { return (nil, stamp) }
+            return (AgentFiles.loadDetail(url: url), stamp)
         }.value
-        detail = d
+        if let d = result.detail { detail = d }
+        if let s = result.stamp { lastFileStamp = s }
     }
 
     private func section<C: View>(_ title: String, open: Binding<Bool>, @ViewBuilder content: () -> C) -> some View {

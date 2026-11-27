@@ -1,4 +1,17 @@
 import SwiftUI
+import AppKit
+import Observation
+
+@Observable
+final class ThemeSettings {
+    static let shared = ThemeSettings()
+    var baseSize: CGFloat
+
+    private init() {
+        let v = UserDefaults.standard.double(forKey: "fontSize")
+        self.baseSize = v > 0 ? v : 16
+    }
+}
 
 enum Theme {
     static let bg = Color(hex: 0x292929)
@@ -28,9 +41,22 @@ enum Theme {
     static func bold(_ size: CGFloat) -> Font { .system(size: size, weight: .semibold) }
     static func mono(_ size: CGFloat) -> Font { .custom(monoName, size: size) }
 
-    static var baseSize: CGFloat {
-        let v = UserDefaults.standard.double(forKey: "fontSize")
-        return v > 0 ? v : 16
+    static func nsFont(_ size: CGFloat, weight: NSFont.Weight = .regular) -> NSFont {
+        .systemFont(ofSize: size, weight: weight)
+    }
+    static func nsMono(_ size: CGFloat) -> NSFont {
+        NSFont(name: monoName, size: size) ?? .monospacedSystemFont(ofSize: size, weight: .regular)
+    }
+
+    static var baseSize: CGFloat { ThemeSettings.shared.baseSize }
+}
+
+extension NSColor {
+    convenience init(hex: UInt32, alpha: CGFloat = 1) {
+        self.init(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,
+                  green: CGFloat((hex >> 8) & 0xFF) / 255,
+                  blue: CGFloat(hex & 0xFF) / 255,
+                  alpha: alpha)
     }
 }
 

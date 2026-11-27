@@ -29,9 +29,12 @@ final class UsageStore {
 @Observable
 final class LiveSession: Identifiable {
     let id: String
+    let createdAt = Date()
+    var lastAccessed = Date()
     var cwd: String
     var title: String
     var items: [ChatItem] = []
+    var liveAppendTick = 0
     var isRunning = false
     var turnStarted: Date?
     var liveText = ""
@@ -44,7 +47,7 @@ final class LiveSession: Identifiable {
     var slashCommands: [String] = []
     var costUSD: Double = 0
     var outputTokensThisTurn = 0
-    var queued: [String] = []
+    var queued: [QueuedMessage] = []
     var historyLoaded = false
     /// True while the on-disk transcript is being read; the transcript stays hidden meanwhile.
     var loadingHistory = false
@@ -58,16 +61,24 @@ final class LiveSession: Identifiable {
     var appliedEffort: String?
     var shownModel: String? { model ?? appliedModel ?? ResolvedSettings.shared.model }
     var shownEffort: String? { effort ?? appliedEffort ?? ResolvedSettings.shared.effort }
+    var hasLiveProcess: Bool { process?.isRunning == true || isRunning || !queued.isEmpty || pendingPermission != nil }
     var onTurnFinished: ((LiveSession) -> Void)?
 
     @ObservationIgnored private var process: ClaudeProcess?
     @ObservationIgnored private var existsOnDisk: Bool
     @ObservationIgnored private var needsRestart = false
+    @ObservationIgnored private var startedWithoutModelOverride = false
+    @ObservationIgnored private var wasInterrupted = false
     @ObservationIgnored private var pendingText = ""
     @ObservationIgnored private var pendingThinking = ""
     @ObservationIgnored private var flushScheduled = false
     @ObservationIgnored private var toolIndex: [String: ToolCall] = [:]
+    @ObservationIgnored private var seenItemIDs: Set<String> = []
     @ObservationIgnored private var liveBlockType: String?
+    /// Disclosure state for transcript rows, kept off-view so recycled cells preserve open/expanded state.
+    @ObservationIgnored var expandedItemIDs: Set<String> = []
+    @ObservationIgnored var showAllResultIDs: Set<String> = []
+    @ObservationIgnored var showAllDiffIDs: Set<String> = []
 
     init(id: String, cwd: String, title: String, existsOnDisk: Bool) {
         self.id = id
@@ -84,20 +95,43 @@ final class LiveSession: Identifiable {
         historyLoaded = true
         loadingHistory = true
         let agentDir = AgentFiles.dir(cwd: cwd, sessionID: id)
-        DispatchQueue.global(qos: .userInitiated).async {
-            let loaded = TranscriptLoader.load(url: url)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let loaded = TranscriptLoader.loadTail(url: url)
             DispatchQueue.main.async {
-                for case .tool(let t) in loaded.items.map(\.kind) { self.toolIndex[t.id] = t }
+                guard let self else { return }
+                let tailCount = loaded.items.count
+                for it in loaded.items {
+                    self.seenItemIDs.insert(it.id)
+                    if case .tool(let t) = it.kind { self.toolIndex[t.id] = t }
+                }
                 self.items = loaded.items + self.items
                 self.loadingHistory = false
-                if self.model == nil { self.model = loaded.model }
+                if self.model == nil && self.appliedModel == nil { self.appliedModel = loaded.model }
                 if self.cacheTouch == nil, let t = loaded.lastAPICall {
                     self.cacheTouch = t
                     self.cacheTTL = loaded.cacheTTL
                 }
+                if loaded.isPartial {
+                    DispatchQueue.global(qos: .utility).async { [weak self] in
+                        let full = TranscriptLoader.load(url: url)
+                        DispatchQueue.main.async {
+                            guard let self else { return }
+                            let liveSuffix = Array(self.items.dropFirst(tailCount))
+                            for it in full.items {
+                                self.seenItemIDs.insert(it.id)
+                                if case .tool(let t) = it.kind, self.toolIndex[t.id] == nil {
+                                    self.toolIndex[t.id] = t
+                                }
+                            }
+                            self.items = full.items + liveSuffix
+                            if self.model == nil && self.appliedModel == nil { self.appliedModel = full.model }
+                        }
+                    }
+                }
             }
             let old = AgentFiles.loadAll(dir: agentDir)
             DispatchQueue.main.async {
+                guard let self else { return }
                 let known = Set(self.agents.map(\.toolUseID))
                 self.agents = old.filter { !known.contains($0.toolUseID) } + self.agents
             }
@@ -110,6 +144,7 @@ final class LiveSession: Identifiable {
         if let p = process, p.isRunning, !needsRestart || isRunning { return p }
         process?.terminate()
         needsRestart = false
+        startedWithoutModelOverride = (model == nil)
         do {
             let p = try ClaudeProcess(options: .init(cwd: cwd, sessionID: id, resume: existsOnDisk,
                                                      model: model, effort: effort,
@@ -121,10 +156,11 @@ final class LiveSession: Identifiable {
                 for a in self.agents where a.status == .running { a.finish(.stopped) }
                 if self.isRunning {
                     self.isRunning = false
+                    self.turnStarted = nil
                     let msg = err.isEmpty ? "Claude exited (code \(code))." : err.trimmingCharacters(in: .whitespacesAndNewlines)
                     let hint = msg.lowercased().contains("login") || msg.lowercased().contains("auth")
                         ? "\n\nRun `claude` in a terminal once to log in." : ""
-                    self.items.append(ChatItem(id: UUID().uuidString, kind: .notice(msg + hint, isError: true)))
+                    self.appendItem(ChatItem(id: UUID().uuidString, kind: .notice(msg + hint, isError: true)))
                 }
             }
             process = p
@@ -132,7 +168,7 @@ final class LiveSession: Identifiable {
             p.control(["subtype": "get_settings"])
             return p
         } catch {
-            items.append(ChatItem(id: UUID().uuidString, kind: .notice(error.localizedDescription, isError: true)))
+            appendItem(ChatItem(id: UUID().uuidString, kind: .notice(error.localizedDescription, isError: true)))
             return nil
         }
     }
@@ -140,23 +176,49 @@ final class LiveSession: Identifiable {
     func send(text: String, attachments: [Attachment]) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachments.isEmpty else { return }
+        lastAccessed = Date()
+        if isRunning {
+            queued.append(QueuedMessage(text: trimmed, attachments: attachments))
+            return
+        }
+        sendNow(text: trimmed, attachments: attachments)
+    }
+
+    func removeQueued(id: UUID) {
+        queued.removeAll { $0.id == id }
+    }
+
+    func sendQueuedNow(id: UUID) {
+        guard !isRunning, let idx = queued.firstIndex(where: { $0.id == id }) else { return }
+        let msg = queued.remove(at: idx)
+        sendNow(text: msg.text, attachments: msg.attachments)
+    }
+
+    private func sendNow(text trimmed: String, attachments: [Attachment]) {
         guard let p = ensureProcess() else { return }
-        items.append(ChatItem(id: UUID().uuidString, kind: .user(text: trimmed, images: attachments.map(\.thumbnail))))
-        if title == "New session" { title = String(trimmed.prefix(60)) }
-        var content: [JSON] = attachments.map {
-            ["type": "image", "source": ["type": "base64", "media_type": $0.mediaType, "data": $0.data.base64EncodedString()]]
+        appendItem(ChatItem(id: UUID().uuidString, kind: .user(text: trimmed, images: attachments.map(\.thumbnail))))
+        if title == "New session", !trimmed.isEmpty { title = String(trimmed.prefix(60)) }
+        isRunning = true
+        turnStarted = Date()
+        outputTokensThisTurn = 0
+        wasInterrupted = false
+        if attachments.isEmpty {
+            let content: [JSON] = [["type": "text", "text": trimmed]]
+            p.sendUser(content: content)
+        } else {
+            DispatchQueue.global(qos: .userInitiated).async {
+                var content: [JSON] = attachments.map {
+                    ["type": "image", "source": ["type": "base64", "media_type": $0.mediaType, "data": $0.data.base64EncodedString()]]
+                }
+                if !trimmed.isEmpty { content.append(["type": "text", "text": trimmed]) }
+                p.sendUser(content: content)
+            }
         }
-        if !trimmed.isEmpty { content.append(["type": "text", "text": trimmed]) }
-        if !isRunning {
-            isRunning = true
-            turnStarted = Date()
-            outputTokensThisTurn = 0
-        }
-        p.sendUser(content: content)
     }
 
     func interrupt() {
         guard isRunning, let p = process else { return }
+        wasInterrupted = true
         p.control(["subtype": "interrupt"])
         if let perm = pendingPermission {
             p.respond(requestID: perm.id, response: ["behavior": "deny", "message": "Interrupted by user"])
@@ -198,6 +260,7 @@ final class LiveSession: Identifiable {
         process?.terminate()
         process = nil
         isRunning = false
+        turnStarted = nil
     }
 
     // MARK: event reducer
@@ -208,7 +271,9 @@ final class LiveSession: Identifiable {
         switch type {
         case "system":
             if e["subtype"] as? String == "init" {
-                if let m = e["model"] as? String { model = m }
+                if let m = e["model"] as? String {
+                    if model != nil { model = m } else { appliedModel = m }
+                }
                 slashCommands = (e["slash_commands"] as? [String]) ?? slashCommands
             } else {
                 handleTaskEvent(e)
@@ -227,7 +292,7 @@ final class LiveSession: Identifiable {
             if parent == nil, let kind = TranscriptLoader.injectedKind(e, msg["content"]),
                let n = TranscriptLoader.injectedNotice(kind: kind, content: msg["content"]) {
                 flushLive()
-                items.append(ChatItem(id: e["uuid"] as? String ?? UUID().uuidString, kind: .notice(n, isError: false)))
+                appendItem(ChatItem(id: uniqueID(e["uuid"] as? String ?? UUID().uuidString), kind: .notice(n, isError: false)))
                 return
             }
             guard let blocks = msg["content"] as? [JSON] else { return }
@@ -251,7 +316,7 @@ final class LiveSession: Identifiable {
             if let applied = ResolvedSettings.applied(from: e) {
                 appliedModel = applied["model"] as? String
                 appliedEffort = applied["effort"] as? String
-                if model == nil && effort == nil { ResolvedSettings.shared.apply(applied) }
+                if startedWithoutModelOverride && effort == nil { ResolvedSettings.shared.apply(applied) }
             }
         case "rate_limit_event":
             if let info = e["rate_limit_info"] as? JSON { UsageStore.shared.update(info) }
@@ -265,9 +330,15 @@ final class LiveSession: Identifiable {
             if let u = e["usage"] as? JSON { touchCache(u) }
             if e["is_error"] as? Bool == true {
                 let msg = (e["result"] as? String) ?? (e["errors"] as? [String])?.joined(separator: "\n") ?? "Error"
-                items.append(ChatItem(id: UUID().uuidString, kind: .notice(msg, isError: true)))
+                appendItem(ChatItem(id: UUID().uuidString, kind: .notice(msg, isError: true)))
             }
             onTurnFinished?(self)
+            if !wasInterrupted, !queued.isEmpty {
+                let next = queued.removeFirst()
+                sendNow(text: next.text, attachments: next.attachments)
+            } else {
+                wasInterrupted = false
+            }
         default:
             break
         }
@@ -372,20 +443,33 @@ final class LiveSession: Identifiable {
         if !pendingThinking.isEmpty { liveThinking += pendingThinking; pendingThinking = "" }
     }
 
+    private func uniqueID(_ raw: String) -> String {
+        if seenItemIDs.insert(raw).inserted { return raw }
+        let alt = "\(raw)-\(items.count)"
+        seenItemIDs.insert(alt)
+        return alt
+    }
+
+    private func appendItem(_ item: ChatItem) {
+        seenItemIDs.insert(item.id)
+        items.append(item)
+        liveAppendTick += 1
+    }
+
     private func appendBlock(_ b: JSON, parent: String?) {
         let uid = UUID().uuidString
         switch b["type"] as? String {
         case "text":
             let t = b["text"] as? String ?? ""
-            if !t.isEmpty { items.append(ChatItem(id: uid, kind: .text(t), parentToolID: parent)) }
+            if !t.isEmpty { appendItem(ChatItem(id: uniqueID(uid), kind: .text(t), parentToolID: parent)) }
         case "thinking":
             let t = b["thinking"] as? String ?? ""
-            if !t.isEmpty && parent == nil { items.append(ChatItem(id: uid, kind: .thinking(t))) }
+            if !t.isEmpty && parent == nil { appendItem(ChatItem(id: uniqueID(uid), kind: .thinking(t))) }
         case "tool_use":
             let tid = b["id"] as? String ?? uid
             let t = ToolCall(id: tid, name: b["name"] as? String ?? "tool", input: b["input"] as? JSON ?? [:], parentID: parent)
             toolIndex[tid] = t
-            items.append(ChatItem(id: tid, kind: .tool(t), parentToolID: parent))
+            appendItem(ChatItem(id: uniqueID(tid), kind: .tool(t), parentToolID: parent))
             if parent == nil, t.name == "Agent" || t.name == "Task", agent(tid) == nil {
                 agents.append(AgentTask(toolUseID: tid, input: t.input))
             }

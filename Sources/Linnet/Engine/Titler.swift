@@ -30,7 +30,15 @@ enum Titler {
         p.standardOutput = stdout
         p.standardError = FileHandle.nullDevice
         do { try p.run() } catch { return nil }
-        stdin.fileHandleForWriting.write(Data(input.utf8))
+        ProcessRegistry.shared.register(p)
+        let killer = DispatchWorkItem { if p.isRunning { ProcessRegistry.terminateTree(p) } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 20, execute: killer)
+        defer {
+            killer.cancel()
+            ProcessRegistry.shared.unregister(p)
+            if p.isRunning { ProcessRegistry.terminateTree(p) }
+        }
+        try? stdin.fileHandleForWriting.write(contentsOf: Data(input.utf8))
         try? stdin.fileHandleForWriting.close()
         let data = stdout.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()

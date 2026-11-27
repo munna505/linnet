@@ -8,13 +8,36 @@ import UserNotifications
 final class AppModel {
     let index = SessionIndex()
     var open: [String: LiveSession] = [:]
-    var fontTick = 0
     private var openedProjects: [String] = UserDefaults.standard.stringArray(forKey: "recentProjects") ?? []
     /// The window that last had key focus; menu commands and ⌘V target it.
     @ObservationIgnored weak var activeWindow: WindowModel?
     /// Opens a window for a project folder (nil = all projects). Set by the first window that appears.
     @ObservationIgnored var openWindow: ((String?) -> Void)?
     @ObservationIgnored private var composers: [String: ComposerState] = [:]
+    @ObservationIgnored private var windows: [ObjectIdentifier: () -> WindowModel?] = [:]
+    @ObservationIgnored private var pathExistsCache: [String: (checked: Date, exists: Bool)] = [:]
+
+    func registerWindow(_ win: WindowModel) {
+        let key = ObjectIdentifier(win)
+        windows[key] = { [weak win] in win }
+    }
+
+    func unregisterWindow(_ win: WindowModel) {
+        windows.removeValue(forKey: ObjectIdentifier(win))
+        if activeWindow === win {
+            activeWindow = windows.values.compactMap { $0() }.first
+        }
+    }
+
+    private func pathExists(_ path: String) -> Bool {
+        let now = Date()
+        if let c = pathExistsCache[path], now.timeIntervalSince(c.checked) < 60 {
+            return c.exists
+        }
+        let ok = FileManager.default.fileExists(atPath: path)
+        pathExistsCache[path] = (now, ok)
+        return ok
+    }
 
     func composer(for id: String) -> ComposerState {
         if let c = composers[id] { return c }
@@ -36,7 +59,7 @@ final class AppModel {
         let fromSessions = index.sessions.map(\.cwd)
         // Interleave by recency: a project's last session time vs. when it was opened is unknown,
         // so explicitly opened folders lead, then session folders in modified order.
-        for p in openedProjects + fromSessions where !seen.contains(p) && FileManager.default.fileExists(atPath: p) {
+        for p in openedProjects + fromSessions where !seen.contains(p) && pathExists(p) {
             seen.insert(p); out.append(p)
         }
         return out
@@ -81,11 +104,15 @@ final class AppModel {
     // MARK: Sessions
 
     func liveSession(for meta: SessionMeta) -> LiveSession {
-        if let s = open[meta.id] { return s }
+        if let s = open[meta.id] {
+            s.lastAccessed = Date()
+            return s
+        }
         let s = LiveSession(id: meta.id, cwd: meta.cwd, title: title(for: meta), existsOnDisk: true)
         wire(s)
         s.loadHistory(from: meta.url)
         open[meta.id] = s
+        trimIdleSessions(keeping: meta.id)
         return s
     }
 
@@ -94,12 +121,31 @@ final class AppModel {
         s.historyLoaded = true
         wire(s)
         open[s.id] = s
+        trimIdleSessions(keeping: s.id)
         return s
+    }
+
+    private func trimIdleSessions(keeping keepID: String, maxIdle: Int = 6) {
+        let visibleIDs = Set(windows.values.compactMap { $0()?.selectedID })
+        let idle = open.values
+            .filter { $0.id != keepID && !visibleIDs.contains($0.id) && !$0.hasLiveProcess }
+            .sorted { $0.lastAccessed < $1.lastAccessed }
+        let excess = idle.count - maxIdle
+        guard excess > 0 else { return }
+        for s in idle.prefix(excess) {
+            open[s.id] = nil
+            if let c = composers[s.id], c.text.isEmpty && c.attachments.isEmpty {
+                composers[s.id] = nil
+            }
+        }
     }
 
     func close(_ id: String) {
         open[id]?.shutdown()
         open[id] = nil
+        if let c = composers[id], c.text.isEmpty && c.attachments.isEmpty {
+            composers[id] = nil
+        }
     }
 
     // MARK: Titles
@@ -114,8 +160,9 @@ final class AppModel {
     }
 
     private func ensureTitle(_ s: LiveSession) {
-        guard aiTitles[s.id] == nil, !titling.contains(s.id),
-              index.sessions.first(where: { $0.id == s.id })?.hasCustomTitle != true else { return }
+        let sid = s.id
+        guard aiTitles[sid] == nil, !titling.contains(sid),
+              index.sessions.first(where: { $0.id == sid })?.hasCustomTitle != true else { return }
         var user: String?, reply: String?
         for item in s.items {
             switch item.kind {
@@ -126,13 +173,13 @@ final class AppModel {
             if reply != nil { break }
         }
         guard let user else { return }
-        titling.insert(s.id)
+        titling.insert(sid)
         Titler.generate(user: user, reply: reply ?? "") { [weak self, weak s] t in
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.titling.remove(s?.id ?? "")
+                self.titling.remove(sid)
                 guard let t, let s else { return }
-                self.aiTitles[s.id] = t
+                self.aiTitles[sid] = t
                 UserDefaults.standard.set(self.aiTitles, forKey: "aiTitles")
                 s.title = t
             }
@@ -144,6 +191,7 @@ final class AppModel {
 
     func archive(_ id: String) {
         close(id)
+        composers[id] = nil
         archived.insert(id)
         saveArchived()
     }
@@ -157,6 +205,7 @@ final class AppModel {
     /// (subagents/tool results beside the transcript, file-history, session-env).
     func deletePermanently(_ meta: SessionMeta) {
         close(meta.id)
+        composers[meta.id] = nil
         let id = meta.id
         let fm = FileManager.default
         try? fm.removeItem(at: meta.url)
@@ -180,13 +229,16 @@ final class AppModel {
         UserDefaults.standard.set(Array(archived), forKey: "archivedSessions")
     }
 
-    func shutdownAll() { open.values.forEach { $0.shutdown() } }
+    func shutdownAll() {
+        open.values.forEach { $0.shutdown() }
+        ProcessRegistry.shared.terminateAll()
+    }
 
     private func wire(_ s: LiveSession) {
         s.onTurnFinished = { [weak self] session in
             guard let self else { return }
             self.ensureTitle(session)
-            if !NSApp.isActive || self.activeWindow?.selectedID != session.id {
+            if session.queued.isEmpty, (!NSApp.isActive || self.activeWindow?.selectedID != session.id) {
                 NSApp.requestUserAttention(.informationalRequest)
                 Notifier.post(title: "Claude finished", body: session.title)
             }

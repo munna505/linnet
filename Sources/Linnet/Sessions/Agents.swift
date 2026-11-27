@@ -67,9 +67,13 @@ struct AgentDetail {
 }
 
 enum AgentFiles {
-    static let iso: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]; return f
-    }()
+    private static let isoWithFrac = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    private static let isoPlain = Date.ISO8601FormatStyle(includingFractionalSeconds: false)
+
+    /// Thread-safe ISO-8601 timestamp parser (safe for concurrent background use).
+    static func parseISO(_ s: String) -> Date? {
+        (try? isoWithFrac.parse(s)) ?? (try? isoPlain.parse(s))
+    }
 
     /// ~/.claude/projects/<cwd with non-alphanumerics → "-">/<session>/subagents
     static func dir(cwd: String, sessionID: String) -> URL {
@@ -110,11 +114,11 @@ enum AgentFiles {
         guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return d }
         var index: [String: ToolCall] = [:]
         var lastText: String?
-        for line in data.split(separator: 0x0A) {
-            guard let o = try? JSONSerialization.jsonObject(with: line) as? JSON else { continue }
+        data.forEachLine { line in
+            guard let o = try? JSONSerialization.jsonObject(with: line) as? JSON else { return }
             let type = o["type"] as? String
-            guard type == "user" || type == "assistant", let msg = o["message"] as? JSON else { continue }
-            if let ts = o["timestamp"] as? String, let t = iso.date(from: ts) {
+            guard type == "user" || type == "assistant", let msg = o["message"] as? JSON else { return }
+            if let ts = o["timestamp"] as? String, let t = parseISO(ts) {
                 if d.first == nil { d.first = t }
                 d.last = t
             }

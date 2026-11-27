@@ -9,10 +9,16 @@ final class ComposerState {
     var history: [String] = []
 
     func add(images: [NSImage]) {
-        for img in images { if let a = Attachment.from(image: img) { attachments.append(a) } }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let built = images.compactMap { Attachment.from(image: $0) }
+            DispatchQueue.main.async { self.attachments.append(contentsOf: built) }
+        }
     }
     func add(urls: [URL]) {
-        for u in urls { if let a = Attachment.from(fileURL: u) { attachments.append(a) } }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let built = urls.compactMap { Attachment.from(fileURL: $0) }
+            DispatchQueue.main.async { self.attachments.append(contentsOf: built) }
+        }
     }
 }
 
@@ -30,6 +36,14 @@ struct Composer: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if !session.queued.isEmpty {
+                QueueBanner(items: session.queued,
+                            isRunning: session.isRunning,
+                            onSendNow: { session.sendQueuedNow(id: $0) },
+                            onRemove: { session.removeQueued(id: $0) })
+                    .padding(.bottom, 8)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
             if !slashMatches.isEmpty {
                 SlashMenu(items: slashMatches, selected: slashIndex) { pick($0) }
                     .padding(.bottom, 8)
@@ -78,6 +92,12 @@ struct Composer: View {
                         .onKeyPress(.return, phases: .down) { press in
                             if press.modifiers.contains(.shift) || press.modifiers.contains(.option) { return .ignored }
                             if !slashMatches.isEmpty { pick(slashMatches[min(slashIndex, slashMatches.count - 1)]); return .handled }
+                            if session.pendingPermission != nil,
+                               state.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                               state.attachments.isEmpty {
+                                session.answerPermission(allow: true)
+                                return .handled
+                            }
                             submit(); return .handled
                         }
                         .onKeyPress(.tab) {
@@ -126,6 +146,7 @@ struct Composer: View {
         }
         .animation(.spring(duration: 0.3), value: slashMatches)
         .animation(.spring(duration: 0.3), value: state.attachments.count)
+        .animation(.spring(duration: 0.25), value: session.queued.count)
         .onChange(of: state.text) { _, _ in slashIndex = 0 }
         .onAppear { focused = true }
         .onChange(of: session.id) { _, _ in focused = true }
@@ -234,7 +255,57 @@ struct ModelMenu: View {
             ChipLabel(icon: "cpu", text: ModelOption.label(for: session.shownModel), tint: Theme.accent2)
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-        .help("Model (⌘M)")
+        .help("Model")
+    }
+}
+
+struct QueueBanner: View {
+    let items: [QueuedMessage]
+    let isRunning: Bool
+    let onSendNow: (UUID) -> Void
+    let onRemove: (UUID) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Queued (\(items.count))")
+                .font(Theme.bold(Theme.baseSize - 4))
+                .foregroundStyle(Theme.dim)
+                .padding(.horizontal, 4)
+            ForEach(items) { q in
+                HStack(spacing: 8) {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.accent2)
+                    Text(q.text.isEmpty ? "[\(q.attachments.count) image\(q.attachments.count == 1 ? "" : "s")]" : q.text)
+                        .font(Theme.font(Theme.baseSize - 2))
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
+                    if !q.text.isEmpty && !q.attachments.isEmpty {
+                        Text("+\(q.attachments.count)")
+                            .font(Theme.font(Theme.baseSize - 4))
+                            .foregroundStyle(Theme.dim)
+                    }
+                    Spacer(minLength: 0)
+                    if !isRunning {
+                        Button("Send") { onSendNow(q.id) }
+                            .buttonStyle(.plain)
+                            .font(Theme.bold(Theme.baseSize - 3))
+                            .foregroundStyle(Theme.accent)
+                    }
+                    Button { onRemove(q.id) } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Theme.dim)
+                            .padding(4)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Remove from queue")
+                }
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Theme.surface))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.border))
+            }
+        }
     }
 }
 

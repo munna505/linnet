@@ -26,6 +26,46 @@ enum SelfTest {
             }
             exit(0)
         }
+        if let i = args.firstIndex(of: "--scrollperf"), i + 1 < args.count {
+            // Measures scroll step frame time (scroll + layout + display) across an entire large session.
+            let url = URL(fileURLWithPath: args[i + 1])
+            let s = LiveSession(id: "scrollperf", cwd: NSHomeDirectory(), title: "t", existsOnDisk: true)
+            s.items = TranscriptLoader.load(url: url).items
+            s.historyLoaded = true
+            let toolCount = s.items.reduce(0) { if case .tool = $1.kind { return $0 + 1 }; return $0 }
+            let host = NSHostingView(rootView: TranscriptView(session: s))
+            let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+            win.contentView = host
+            RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+            host.layoutSubtreeIfNeeded(); host.display()
+            func findSV(_ v: NSView) -> NSScrollView? {
+                if let sv = v as? NSScrollView { return sv }
+                for c in v.subviews { if let r = findSV(c) { return r } }
+                return nil
+            }
+            guard let sv = findSV(host), let doc = sv.documentView else { print("NO SCROLLVIEW"); exit(1) }
+            var timesMs: [Double] = []
+            var y = max(0, doc.frame.height - sv.contentView.bounds.height)
+            var steps = 0
+            while y > 0 && steps < 120 {
+                y = max(0, y - 350)
+                let t0 = CFAbsoluteTimeGetCurrent()
+                sv.contentView.scroll(to: NSPoint(x: 0, y: y))
+                sv.reflectScrolledClipView(sv.contentView)
+                host.layoutSubtreeIfNeeded()
+                host.displayIfNeeded()
+                let dt = (CFAbsoluteTimeGetCurrent() - t0) * 1000
+                timesMs.append(dt)
+                steps += 1
+            }
+            let sorted = timesMs.sorted()
+            let avg = timesMs.reduce(0, +) / Double(max(1, timesMs.count))
+            let p95 = sorted[Int(Double(sorted.count) * 0.95)]
+            let maxMs = sorted.last ?? 0
+            print(String(format: "SCROLLPERF items=%d tools=%d steps=%d avg=%.2fms p95=%.2fms max=%.2fms",
+                         s.items.count, toolCount, steps, avg, p95, maxMs))
+            exit(0)
+        }
         if let i = args.firstIndex(of: "--scrolltest"), i + 1 < args.count {
             // Simulates a turn (send, thinking, streaming text, final message, result) and checks
             // after each step that the transcript sits at the bottom with content in view.
