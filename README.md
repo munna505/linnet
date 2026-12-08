@@ -31,3 +31,7 @@ A small native SwiftUI Mac app for Claude Code. It drives your installed `claude
 ```
 
 See `PLAN.md` for the protocol notes and design decisions.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
