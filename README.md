@@ -32,11 +32,11 @@ We ran **5 Claude Code sessions in each app** on the same Mac and measured memor
 
 |  | Linnet | Claude desktop app |
 |---|---|---|
-| The app itself | **188 MB** | **959 MB** |
-| Each Claude Code session | ~175 MB | ~160 MB |
-| Total with 5 sessions | **≈ 1.07 GB** | **≈ 1.75 GB** |
+| Memory used by the app itself | **188 MB** | **959 MB** |
 
-Each session is a separate `claude` process and uses about the same memory in either app. The difference is the app itself: **Linnet uses about a fifth of the memory of the Claude desktop app**, and that gap stays the same no matter how many sessions you run.
+**Linnet uses about a fifth of the memory of the Claude desktop app.**
+
+These numbers leave out the sessions on purpose. In both apps, each Claude Code session runs as its own `claude` process, and its memory depends on the conversation, not on the app around it.
 
 ## Features
 
