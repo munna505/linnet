@@ -23,10 +23,10 @@ Linnet is the middle ground: a **small, native Mac app** that does one thing wel
 | Reading long replies | Rendered markdown, tables, code blocks, easy scrolling | Terminal scrollback | Good | Good |
 | Time until you can type | As fast as any Mac app | Fast | Wait for VS Code and the extension | Electron app start |
 | App size (measured on one Mac) | **6 MB** | n/a | VS Code + extension | 670 MB |
-| Memory (measured on one Mac) | **1 process, ~100 MB** | Low | VS Code + extension | 15 processes, ~560 MB |
+| Memory in use (measured on one Mac) | **~100 MB** | Low | VS Code + extension | ~560 MB |
 | Features | Focused on Claude Code chats | Full Claude Code | Full Claude Code + editor | The most features |
 
-Memory figures exclude the `claude` CLI process itself, which every option runs.
+Memory is the app's total. It leaves out the `claude` CLI itself, which every option runs.
 
 ## Features
 
@@ -94,7 +94,7 @@ Yes. Linnet runs the CLI in headless stream-JSON mode, so everything you've set 
 Yes. Linnet reads the same session files as the CLI, so you can start a chat in one place and resume it in another.
 
 **Why is it so much lighter than the Claude desktop app?**
-Linnet is a native SwiftUI app with a single process. It doesn't bundle a browser engine.
+Linnet is a native SwiftUI app. It doesn't bundle a browser engine the way Electron apps do, so it needs a fraction of the disk space and memory.
 
 **Does it run on Windows or Linux?**
 No. Linnet is macOS only.
