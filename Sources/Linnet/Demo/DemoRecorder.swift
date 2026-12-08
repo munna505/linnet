@@ -208,22 +208,39 @@ final class DemoRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     private func buildAssets() {
-        // Warm gradient in Linnet's coral → amber, deep enough that both themes stand out.
+        // Soft "mesh" of glows around the window: Linnet's coral and amber, a warm red, and a cool
+        // teal for contrast, on a deep night-blue (dark) or warm cream (light) base. No purple.
         let dark = Demo.appearance == "dark"
-        let c0 = dark ? CIColor(red: 0.20, green: 0.11, blue: 0.09) : CIColor(red: 0.98, green: 0.80, blue: 0.70)
-        let c1 = dark ? CIColor(red: 0.55, green: 0.27, blue: 0.17) : CIColor(red: 0.96, green: 0.62, blue: 0.42)
-        let g = CIFilter.linearGradient()
-        g.point0 = CGPoint(x: 0, y: canvas.height)
-        g.point1 = CGPoint(x: canvas.width, y: 0)
-        g.color0 = c0; g.color1 = c1
-        var bg = g.outputImage!.cropped(to: canvas)
-        // Soft glow behind the window's top-left.
-        let r = CIFilter.radialGradient()
-        r.center = CGPoint(x: canvas.width * 0.25, y: canvas.height * 0.8)
-        r.radius0 = 0; r.radius1 = Float(canvas.width * 0.6)
-        r.color0 = CIColor(red: 1, green: 0.78, blue: 0.55, alpha: dark ? 0.22 : 0.35)
-        r.color1 = CIColor(red: 1, green: 0.78, blue: 0.55, alpha: 0)
-        bg = r.outputImage!.cropped(to: canvas).composited(over: bg)
+        let W = canvas.width, H = canvas.height
+        let base = dark ? CIColor(red: 0.05, green: 0.07, blue: 0.10) : CIColor(red: 1.0, green: 0.96, blue: 0.92)
+        var bg = CIImage(color: base).cropped(to: canvas)
+        // (x, y, radius) as fractions of the canvas width/height; colour; strength in dark/light.
+        let glows: [(CGFloat, CGFloat, CGFloat, CIColor, CGFloat, CGFloat)] = [
+            (0.08, 0.92, 0.55, CIColor(red: 0.88, green: 0.54, blue: 0.42), 0.95, 0.70),  // coral, top-left
+            (0.95, 0.05, 0.55, CIColor(red: 0.95, green: 0.72, blue: 0.50), 0.85, 0.75),  // amber, bottom-right
+            (0.45, -0.05, 0.42, CIColor(red: 0.86, green: 0.36, blue: 0.22), 0.70, 0.45), // warm red, bottom
+            (0.97, 0.95, 0.48, CIColor(red: 0.10, green: 0.47, blue: 0.52), 0.80, 0.40),  // teal, top-right
+            (0.02, 0.10, 0.35, CIColor(red: 0.13, green: 0.38, blue: 0.45), 0.55, 0.30),  // teal, bottom-left
+        ]
+        for (x, y, r, c, aDark, aLight) in glows {
+            let a = dark ? aDark : aLight
+            let g = CIFilter.radialGradient()
+            g.center = CGPoint(x: W * x, y: H * y)
+            g.radius0 = 0
+            g.radius1 = Float(W * r)
+            g.color0 = CIColor(red: c.red, green: c.green, blue: c.blue, alpha: a)
+            g.color1 = CIColor(red: c.red, green: c.green, blue: c.blue, alpha: 0)
+            bg = g.outputImage!.cropped(to: canvas).composited(over: bg)
+        }
+        // Blend the glows into one smooth field, then add a gentle vignette to frame the window.
+        bg = bg.clampedToExtent().applyingGaussianBlur(sigma: Double(W * 0.04)).cropped(to: canvas)
+        let v = CIFilter.radialGradient()
+        v.center = CGPoint(x: W / 2, y: H / 2)
+        v.radius0 = Float(min(W, H) * 0.45)
+        v.radius1 = Float(max(W, H) * 0.75)
+        v.color0 = CIColor(red: 0, green: 0, blue: 0, alpha: 0)
+        v.color1 = CIColor(red: 0, green: 0, blue: 0, alpha: dark ? 0.35 : 0.08)
+        bg = v.outputImage!.cropped(to: canvas).composited(over: bg)
         background = bg
 
         // Cursor: the system arrow, drawn large and crisp.

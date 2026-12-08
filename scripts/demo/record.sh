@@ -38,7 +38,7 @@ for A in $APPEARANCES; do
   fi
   # GIF for places that can't play video (and for a README that wants an inline loop).
   ffmpeg -loglevel error -y -i "$OUT/linnet-demo.mp4" \
-    -vf "fps=15,scale=880:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=192:stats_mode=diff[p];[b][p]paletteuse=dither=sierra2_4a:diff_mode=rectangle" \
+    -vf "fps=15,scale=880:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=192:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle" \
     "$OUT/linnet-demo.gif"
   ls -lh "$OUT" | awk 'NR>1 {print "  " $5 "\t" $9}'
 done
