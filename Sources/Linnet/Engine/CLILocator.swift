@@ -14,6 +14,7 @@ enum CLILocator {
 
     /// Fast binary check without waiting on a login shell (for startup auth & settings probes).
     static func fastBinaryPath() -> String? {
+        if let demo = Demo.fakeCLI { return demo }
         lock.lock()
         let cachedBin = cached?.binary
         lock.unlock()
@@ -57,6 +58,12 @@ enum CLILocator {
     static func resolve() -> Resolved? {
         lock.lock(); defer { lock.unlock() }
         if let cached { return cached }
+        if let demo = Demo.fakeCLI {
+            // Demo build: the bundled replay CLI, with no login-shell probe (nothing from the user's shell).
+            let r = Resolved(binary: demo, environment: ProcessInfo.processInfo.environment)
+            cached = r
+            return r
+        }
         let env: [String: String]
         if let existing = cachedEnv {
             env = existing

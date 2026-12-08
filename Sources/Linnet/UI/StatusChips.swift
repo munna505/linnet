@@ -55,6 +55,7 @@ struct AgentsChip: View {
             }
             .buttonStyle(.plain)
             .help("Subagents in this session")
+            .demoTarget("agentsChip")
             .popover(isPresented: $open, arrowEdge: .top) {
                 AgentMap(session: session)
                     .frame(width: 460)

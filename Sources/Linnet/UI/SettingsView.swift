@@ -150,7 +150,7 @@ struct SettingsView: View {
 
             Section("Claude Code CLI") {
                 LabeledContent("Binary") {
-                    Text((auth.cliPath ?? "Not found").replacingOccurrences(of: NSHomeDirectory(), with: "~"))
+                    Text(Paths.display(auth.cliPath ?? "Not found"))
                         .font(.system(.caption, design: .monospaced))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -176,7 +176,7 @@ struct SettingsView: View {
 
     private var displayDefaultFolder: String {
         let path = defaultFolder.isEmpty ? AppModel.fallbackFolder() : defaultFolder
-        return path.replacingOccurrences(of: NSHomeDirectory(), with: "~")
+        return Paths.display(path)
     }
 
     private func pickDefaultFolder() {

@@ -49,7 +49,7 @@ private struct DiskIndexCache: Codable {
     var entries: [String: Entry] = [:]
 }
 
-/// Scans ~/.claude/projects for session files. Reads only the head (cwd) and tail (titles),
+/// Scans the CLI's projects folder (~/.claude/projects) for session files. Reads only the head (cwd) and tail (titles),
 /// and persists the full-text index to Caches so restarts and 4s polls stay fast.
 @Observable
 final class SessionIndex {
@@ -64,11 +64,11 @@ final class SessionIndex {
     @ObservationIgnored private var scanning = false
     @ObservationIgnored private let scanQueue = DispatchQueue(label: "claude.session.index", qos: .utility)
 
-    static let root = URL(fileURLWithPath: NSHomeDirectory() + "/.claude/projects")
+    static var root: URL { Paths.projectsDir }
     private static let cacheURL: URL = {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory() + "/Library/Caches")
-        return base.appendingPathComponent("Linnet", isDirectory: true).appendingPathComponent("search-index-v2.plist")
+        return base.appendingPathComponent(Paths.cacheFolderName, isDirectory: true).appendingPathComponent("search-index-v2.plist")
     }()
 
     init() {

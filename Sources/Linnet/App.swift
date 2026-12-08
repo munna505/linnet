@@ -6,9 +6,12 @@ import UniformTypeIdentifiers
 struct LinnetApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @State private var app = AppModel()
-    @Bindable private var theme = ThemeSettings.shared
+    // Demo setup must run before ThemeSettings/AppModel read UserDefaults. This property is
+    // initialized eagerly (unlike @State, whose initial value SwiftUI creates lazily).
+    @Bindable private var theme: ThemeSettings = { Demo.prepare(); return ThemeSettings.shared }()
 
     init() {
+        Demo.prepare()
         SelfTest.runIfRequested()
         ThemeSettings.shared.applyAppearance()
         AuthManager.shared.check(reprobeSettings: true)
@@ -57,7 +60,7 @@ struct AppCommands: Commands {
             Button("Open Folder…") { app.pickFolderAndOpen() }.keyboardShortcut("o")
             Menu("Open Recent") {
                 ForEach(app.recentProjects.prefix(15), id: \.self) { p in
-                    Button(p.replacingOccurrences(of: NSHomeDirectory(), with: "~")) { app.openProject(p) }
+                    Button(Paths.display(p)) { app.openProject(p) }
                 }
                 Divider()
                 Button("Clear Recent") { app.clearRecent() }
@@ -132,6 +135,7 @@ struct ProjectWindow: View {
                 if let folder { openWindow(value: folder) } else { openWindow(id: "main") }
             }
             app.activeWindow = model
+            Demo.windowAppeared(app: app)
         }
         .onDisappear { if let model { app.unregisterWindow(model) } }
         .onChange(of: active, initial: true) { _, a in if a == .key, let model { app.activeWindow = model } }
@@ -368,7 +372,7 @@ struct Header: View {
                     .font(Theme.bold(Theme.baseSize - 1))
                     .foregroundStyle(Theme.textStrong)
                     .lineLimit(1)
-                Text(session.cwd.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
+                Text(Paths.display(session.cwd))
                     .font(Theme.font(Theme.baseSize - 4))
                     .foregroundStyle(Theme.faint)
                     .lineLimit(1)
@@ -411,7 +415,7 @@ struct Welcome: View {
                 }
                 .buttonStyle(.plain)
             }
-            Text((win.project ?? win.app.lastFolder).replacingOccurrences(of: NSHomeDirectory(), with: "~"))
+            Text(Paths.display(win.project ?? win.app.lastFolder))
                 .font(Theme.font(Theme.baseSize - 3)).foregroundStyle(Theme.faint)
         }
     }

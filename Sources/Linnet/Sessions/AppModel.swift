@@ -239,7 +239,7 @@ final class AppModel {
         try? fm.removeItem(at: meta.url)
         // Guard so a malformed id can never resolve to a parent folder.
         if !id.isEmpty, !id.contains("/"), !id.contains("..") {
-            let claude = URL(fileURLWithPath: NSHomeDirectory() + "/.claude")
+            let claude = Paths.claudeDir
             for dir in [meta.url.deletingLastPathComponent().appendingPathComponent(id),
                         claude.appendingPathComponent("file-history/\(id)"),
                         claude.appendingPathComponent("session-env/\(id)")] {

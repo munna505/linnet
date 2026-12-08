@@ -417,6 +417,7 @@ struct Sidebar: View {
         .background(RoundedRectangle(cornerRadius: 9).fill(Theme.surface2))
         .overlay(RoundedRectangle(cornerRadius: 9).stroke(pickerOpen ? Theme.accent.opacity(0.7) : Theme.border))
         .background(AnchorView { clickMonitor.boxView = $0 })
+        .demoTarget("projectPicker")
         .contentShape(Rectangle())
         .onTapGesture {
             if !pickerOpen { openPicker() } else { pickerFocused = true }
@@ -650,7 +651,7 @@ struct ProjectDropdownList: View {
                                 .onHover { h in
                                     if h { highlightedIndex = idx; hovered = p } else if hovered == p { hovered = nil }
                                 }
-                                .help(p.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
+                                .help(Paths.display(p))
                             }
                         }
                         .padding(6)

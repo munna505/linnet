@@ -400,6 +400,8 @@ private final class ToolCardCellView: NSTableCellView {
     ) {
         self.rowID = rowID
         self.boundTool = tool
+        // Lets the demo autopilot find and click a specific tool card.
+        if Demo.isActive { headerView.identifier = NSUserInterfaceItemIdentifier("tool-header:\(tool.name):\(tool.id)") }
         self.bindGeneration &+= 1
         self.isOpen = isOpen
         self.showAllResult = showAllResult
@@ -1536,7 +1538,7 @@ struct EmptyState: View {
             Text("What are we building?")
                 .font(Theme.bold(Theme.baseSize + 6))
                 .foregroundStyle(Theme.textStrong)
-            Text(cwd.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
+            Text(Paths.display(cwd))
                 .font(Theme.font(Theme.baseSize - 2))
                 .foregroundStyle(Theme.dim)
             Text("Drop images anywhere · ⌘V to paste · / for commands")

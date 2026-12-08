@@ -1,0 +1,484 @@
+#!/usr/bin/python3
+"""Stand-in `claude` CLI for the Linnet demo build.
+
+Speaks the same stream-json protocol as `claude -p --input-format stream-json ...`, but replays a
+scripted turn instead of calling a model: no login, no tokens, identical output on every run.
+It also answers `--version`, `auth status --json`, and the one-shot title request.
+Transcripts are written under $CLAUDE_CONFIG_DIR/projects so the sidebar picks the chat up.
+"""
+import json
+import os
+import re
+import sys
+import threading
+import time
+import uuid
+from datetime import datetime, timezone
+
+MODEL = "claude-opus-5-5"
+ARGS = sys.argv[1:]
+OUT_LOCK = threading.Lock()
+
+
+def emit(obj):
+    with OUT_LOCK:
+        sys.stdout.write(json.dumps(obj) + "\n")
+        sys.stdout.flush()
+
+
+def now_iso():
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+# ---------------------------------------------------------------- one-shot commands
+
+if "--version" in ARGS:
+    print("2.4.1 (Claude Code)")
+    sys.exit(0)
+
+if ARGS[:2] == ["auth", "status"]:
+    print(json.dumps({"loggedIn": True, "authMethod": "claude.ai", "email": "demo@linnet.app",
+                      "orgName": "Linnet Demo", "subscriptionType": "max"}))
+    sys.exit(0)
+
+if ARGS[:1] == ["auth"]:
+    sys.exit(0)
+
+if "--system-prompt" in ARGS and "--output-format" in ARGS and "json" in ARGS:
+    # Titler: reads the chat excerpt on stdin, prints {"result": title}.
+    text = sys.stdin.read().lower()
+    title = "Offline hourly forecast cache" if "forecast" in text else "Quick question"
+    time.sleep(0.6)
+    print(json.dumps({"type": "result", "is_error": False, "result": title}))
+    sys.exit(0)
+
+# ---------------------------------------------------------------- session transcript
+
+def arg(name):
+    return ARGS[ARGS.index(name) + 1] if name in ARGS and ARGS.index(name) + 1 < len(ARGS) else None
+
+
+SESSION_ID = arg("--session-id") or arg("--resume") or str(uuid.uuid4())
+CWD = os.getcwd()
+CONFIG = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+PROJECT_DIR = os.path.join(CONFIG, "projects", re.sub(r"[^A-Za-z0-9]", "-", CWD))
+LOG_PATH = os.path.join(PROJECT_DIR, SESSION_ID + ".jsonl")
+last_uuid = None
+
+
+def log_line(obj):
+    """Appends a transcript line like the real CLI does (only inside the demo sandbox)."""
+    global last_uuid
+    if "LINNET_DEMO_ROOT" not in os.environ:
+        return
+    os.makedirs(PROJECT_DIR, exist_ok=True)
+    u = str(uuid.uuid4())
+    line = {"parentUuid": last_uuid, "isSidechain": False, "userType": "external", "cwd": CWD,
+            "sessionId": SESSION_ID, "version": "2.4.1", "uuid": u, "timestamp": now_iso()}
+    line.update(obj)
+    last_uuid = u
+    with open(LOG_PATH, "a") as f:
+        f.write(json.dumps(line) + "\n")
+
+
+# ---------------------------------------------------------------- control channel
+
+MODELS = [
+    {"value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus 5.5",
+     "description": "Most capable", "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"]},
+    {"value": "sonnet", "resolvedModel": "claude-sonnet-5-5", "displayName": "Sonnet 5.5",
+     "description": "Fast and capable", "supportedEffortLevels": ["low", "medium", "high"]},
+    {"value": "haiku", "resolvedModel": "claude-haiku-5-5", "displayName": "Haiku 5.5",
+     "description": "Fastest"},
+]
+
+
+def usage_response():
+    soon = datetime.fromtimestamp(time.time() + 2 * 3600 + 17 * 60, timezone.utc).isoformat()
+    later = datetime.fromtimestamp(time.time() + 3 * 86400, timezone.utc).isoformat()
+    return {"rate_limits": {"five_hour": {"utilization": 23, "resets_at": soon},
+                            "seven_day": {"utilization": 41, "resets_at": later},
+                            "model_scoped": []}}
+
+
+permission_waiters = {}
+permission_answers = {}
+permission_cv = threading.Condition()
+user_queue = []
+user_cv = threading.Condition()
+state = {"model": MODEL, "mode": arg("--permission-mode") or "default"}
+
+
+def handle_control(req_id, req):
+    sub = req.get("subtype")
+    resp = {}
+    if sub == "initialize":
+        resp = {"models": MODELS, "commands": [], "output_style": "default"}
+    elif sub == "get_settings":
+        resp = {"applied": {"model": state["model"], "effort": "high"}}
+    elif sub == "get_usage":
+        resp = usage_response()
+    elif sub == "set_model":
+        m = req.get("model")
+        state["model"] = next((x["resolvedModel"] for x in MODELS if x["value"] == m), m)
+    elif sub == "set_permission_mode":
+        state["mode"] = req.get("mode", state["mode"])
+    emit({"type": "control_response", "response": {"subtype": "success", "request_id": req_id, "response": resp}})
+
+
+def reader():
+    for raw in sys.stdin:
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            o = json.loads(raw)
+        except ValueError:
+            continue
+        t = o.get("type")
+        if t == "control_request":
+            handle_control(o.get("request_id"), o.get("request") or {})
+        elif t == "control_response":
+            r = o.get("response") or {}
+            with permission_cv:
+                permission_answers[r.get("request_id")] = r.get("response") or {}
+                permission_cv.notify_all()
+        elif t == "user":
+            with user_cv:
+                user_queue.append(o)
+                user_cv.notify_all()
+    with user_cv:
+        user_queue.append(None)
+        user_cv.notify_all()
+
+
+# ---------------------------------------------------------------- playback helpers
+
+parent = None  # parent_tool_use_id while a subagent is "running"
+out_tokens = 0
+
+
+def assistant(block, usage=None):
+    msg = {"id": "msg_" + uuid.uuid4().hex[:20], "type": "message", "role": "assistant", "model": state["model"],
+           "content": [block], "stop_reason": None,
+           "usage": usage or {"input_tokens": 6, "output_tokens": 40, "cache_read_input_tokens": 18240,
+                              "cache_creation": {"ephemeral_1h_input_tokens": 512, "ephemeral_5m_input_tokens": 0}}}
+    emit({"type": "assistant", "message": msg, "parent_tool_use_id": parent, "session_id": SESSION_ID, "uuid": str(uuid.uuid4())})
+    log_line({"type": "assistant", "isSidechain": parent is not None, "message": msg})
+
+
+def stream_block(kind, text, seconds):
+    """Streams a thinking or text block word by word over roughly `seconds`."""
+    global out_tokens
+    delta_key, delta_type = ("thinking", "thinking_delta") if kind == "thinking" else ("text", "text_delta")
+    if parent is None:
+        emit({"type": "stream_event", "event": {"type": "content_block_start", "index": 0,
+                                                 "content_block": {"type": kind, delta_key: ""}},
+              "parent_tool_use_id": None, "session_id": SESSION_ID})
+        pieces = re.findall(r"\S+\s*|\s+", text)
+        step = seconds / max(1, len(pieces))
+        for p in pieces:
+            emit({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0,
+                                                     "delta": {"type": delta_type, delta_key: p}},
+                  "parent_tool_use_id": None, "session_id": SESSION_ID})
+            time.sleep(step)
+        emit({"type": "stream_event", "event": {"type": "content_block_stop", "index": 0},
+              "parent_tool_use_id": None, "session_id": SESSION_ID})
+        n = max(1, len(text) // 4)
+        out_tokens += n
+        emit({"type": "stream_event", "event": {"type": "message_delta", "delta": {}, "usage": {"output_tokens": n}},
+              "parent_tool_use_id": None, "session_id": SESSION_ID})
+    else:
+        time.sleep(seconds)
+    block = {"type": kind, delta_key: text}
+    if kind == "thinking":
+        block["signature"] = "demo"
+    assistant(block)
+
+
+def tool(name, inp, result, seconds=0.6, ask=None, meta=None, is_error=False):
+    """Emits a tool_use, optionally waits on a permission prompt, then its result."""
+    tid = "toolu_" + uuid.uuid4().hex[:22]
+    if parent is None:
+        emit({"type": "stream_event", "event": {"type": "content_block_start", "index": 0,
+                                                 "content_block": {"type": "tool_use", "id": tid, "name": name, "input": {}}},
+              "parent_tool_use_id": None, "session_id": SESSION_ID})
+        time.sleep(0.25)
+    assistant({"type": "tool_use", "id": tid, "name": name, "input": inp})
+    if ask:
+        rid = "perm-" + uuid.uuid4().hex[:8]
+        emit({"type": "control_request", "request_id": rid,
+              "request": {"subtype": "can_use_tool", "tool_name": name, "input": inp, "description": ask,
+                          "tool_use_id": tid,
+                          "permission_suggestions": [{"type": "addRules", "rules": [{"toolName": name, "ruleContent": inp.get("command", "")[:20] + ":*"}],
+                                                      "behavior": "allow", "destination": "localSettings"}]}})
+        with permission_cv:
+            while rid not in permission_answers:
+                permission_cv.wait(0.1)
+            ans = permission_answers.pop(rid)
+        if ans.get("behavior") != "allow":
+            result, is_error = "The user doesn't want to proceed with this tool use.", True
+            seconds = 0.2
+    time.sleep(seconds)
+    msg = {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid, "content": result, "is_error": is_error}]}
+    line = {"type": "user", "message": msg, "parent_tool_use_id": parent, "session_id": SESSION_ID, "uuid": str(uuid.uuid4())}
+    if meta:
+        line["tool_use_result"] = meta
+    emit(line)
+    log_line({"type": "user", "isSidechain": parent is not None, "message": msg})
+    return tid
+
+
+def system(sub, **kw):
+    o = {"type": "system", "subtype": sub, "session_id": SESSION_ID, "uuid": str(uuid.uuid4())}
+    o.update(kw)
+    emit(o)
+
+
+def agent(description, subagent_type, prompt, body, summary, seconds_total_tokens=(18400, 5)):
+    """Runs a subagent: Agent tool_use, task events, nested tool calls, then its result."""
+    global parent
+    tid = "toolu_" + uuid.uuid4().hex[:22]
+    emit({"type": "stream_event", "event": {"type": "content_block_start", "index": 0,
+                                             "content_block": {"type": "tool_use", "id": tid, "name": "Agent", "input": {}}},
+          "parent_tool_use_id": None, "session_id": SESSION_ID})
+    time.sleep(0.25)
+    inp = {"description": description, "subagent_type": subagent_type, "prompt": prompt}
+    assistant({"type": "tool_use", "id": tid, "name": "Agent", "input": inp})
+    task_id = "a" + uuid.uuid4().hex[:15]
+    system("task_started", task_id=task_id, tool_use_id=tid, task_type="local_agent", description=description,
+           subagent_type=subagent_type, prompt=prompt, is_backgrounded=False)
+    parent = tid
+    tokens, uses = 0, 0
+    for step in body:
+        step()
+        uses += 1
+        tokens += 4200
+        system("task_progress", task_id=task_id, tool_use_id=tid,
+               usage={"total_tokens": tokens, "tool_uses": uses, "duration_ms": 1500 * uses}, last_tool_name="Read")
+    parent = None
+    total, n = seconds_total_tokens
+    system("task_notification", task_id=task_id, tool_use_id=tid, status="completed", summary=summary,
+           usage={"total_tokens": total, "tool_uses": n, "duration_ms": 6100})
+    msg = {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid, "content": [{"type": "text", "text": summary}]}]}
+    emit({"type": "user", "message": msg, "parent_tool_use_id": None, "session_id": SESSION_ID, "uuid": str(uuid.uuid4()),
+          "tool_use_result": {"status": "completed", "agentId": task_id, "totalTokens": total, "totalToolUseCount": n,
+                              "resolvedModel": "claude-sonnet-5-5", "handbackReport": {"message": summary}}})
+    log_line({"type": "user", "message": msg})
+
+
+def think(text, seconds):
+    stream_block("thinking", text, seconds)
+
+
+def say(text, seconds):
+    stream_block("text", text, seconds)
+
+
+def p(rel):
+    return os.path.join(CWD, rel)
+
+
+# ---------------------------------------------------------------- scripted turns
+
+FORECAST_SERVICE = """    38	    private let session: URLSession
+    39	    private let decoder = JSONDecoder.forecast
+    40
+    41	    /// Hourly forecast for the next 48 hours.
+    42	    func fetchHourly(for location: Location) async throws -> [HourlyForecast] {
+    43	        let url = Endpoint.hourly(lat: location.latitude, lon: location.longitude).url
+    44	        let (data, response) = try await session.data(from: url)
+    45	        try response.validate()
+    46	        return try decoder.decode(HourlyResponse.self, from: data).hours
+    47	    }
+    48
+    49	    /// Daily summary for the next 10 days.
+    50	    func fetchDaily(for location: Location) async throws -> [DailyForecast] {"""
+
+CACHE_FILE = """import Foundation
+
+/// Keeps the latest hourly forecast per location on disk so the app still has data offline.
+actor ForecastCache {
+    private let directory: URL
+    private let maxAge: TimeInterval
+
+    init(directory: URL = .cachesDirectory.appending(path: "forecast"), maxAge: TimeInterval = 6 * 3600) {
+        self.directory = directory
+        self.maxAge = maxAge
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+
+    func save(_ hours: [HourlyForecast], for location: Location) throws {
+        let entry = Entry(savedAt: .now, hours: hours)
+        try JSONEncoder().encode(entry).write(to: url(for: location), options: .atomic)
+    }
+
+    func load(for location: Location, now: Date = .now) -> [HourlyForecast]? {
+        guard let data = try? Data(contentsOf: url(for: location)),
+              let entry = try? JSONDecoder().decode(Entry.self, from: data),
+              now.timeIntervalSince(entry.savedAt) < maxAge else { return nil }
+        return entry.hours
+    }
+
+    private func url(for location: Location) -> URL {
+        directory.appending(path: "\\(location.cacheKey).json")
+    }
+
+    private struct Entry: Codable {
+        let savedAt: Date
+        let hours: [HourlyForecast]
+    }
+}
+"""
+
+OLD_FETCH = """    func fetchHourly(for location: Location) async throws -> [HourlyForecast] {
+        let url = Endpoint.hourly(lat: location.latitude, lon: location.longitude).url
+        let (data, response) = try await session.data(from: url)
+        try response.validate()
+        return try decoder.decode(HourlyResponse.self, from: data).hours
+    }"""
+
+NEW_FETCH = """    func fetchHourly(for location: Location) async throws -> [HourlyForecast] {
+        let url = Endpoint.hourly(lat: location.latitude, lon: location.longitude).url
+        do {
+            let (data, response) = try await session.data(from: url)
+            try response.validate()
+            let hours = try decoder.decode(HourlyResponse.self, from: data).hours
+            try? await cache.save(hours, for: location)
+            return hours
+        } catch let error as URLError where error.isConnectivity {
+            // Offline: fall back to the last forecast we saw, if it's recent enough.
+            if let cached = await cache.load(for: location) { return cached }
+            throw ForecastError.offline
+        }
+    }"""
+
+TESTS_FILE = """import XCTest
+@testable import Aurora
+
+final class ForecastCacheTests: XCTestCase {
+    let berlin = Location(name: "Berlin", latitude: 52.52, longitude: 13.40)
+
+    func testRoundTrip() async throws {
+        let cache = ForecastCache(directory: .temporaryDirectory.appending(path: UUID().uuidString))
+        try await cache.save(.sample, for: berlin)
+        let loaded = await cache.load(for: berlin)
+        XCTAssertEqual(loaded, .sample)
+    }
+
+    func testStaleEntryIsIgnored() async throws {
+        let cache = ForecastCache(directory: .temporaryDirectory.appending(path: UUID().uuidString), maxAge: 60)
+        try await cache.save(.sample, for: berlin)
+        let loaded = await cache.load(for: berlin, now: .now.addingTimeInterval(120))
+        XCTAssertNil(loaded)
+    }
+}
+"""
+
+TEST_OUTPUT = """Building for debugging...
+[14/14] Linking AuroraPackageTests
+Build complete! (4.82s)
+Test Suite 'ForecastCacheTests' started at 2026-12-09 15:42:07.118
+Test Case '-[AuroraTests.ForecastCacheTests testDifferentLocationMisses]' passed (0.004 seconds).
+Test Case '-[AuroraTests.ForecastCacheTests testOfflineFallsBackToCache]' passed (0.011 seconds).
+Test Case '-[AuroraTests.ForecastCacheTests testRoundTrip]' passed (0.003 seconds).
+Test Case '-[AuroraTests.ForecastCacheTests testStaleEntryIsIgnored]' passed (0.002 seconds).
+Test Suite 'ForecastCacheTests' passed at 2026-12-09 15:42:07.139.
+\t Executed 4 tests, with 0 failures (0 unexpected) in 0.020 (0.021) seconds"""
+
+SUMMARY = """Done. The hourly forecast now works offline.
+
+**What changed**
+- `ForecastCache` keeps the latest hourly forecast per location in `Caches/forecast/`.
+- `ForecastService.fetchHourly` saves every fresh response, and serves the cached copy when the network is unreachable.
+- Cached data older than **6 hours** is ignored, so a stale forecast is never shown as current.
+
+| Case | Result |
+|---|---|
+| Online | Fresh forecast, saved to cache |
+| Offline, cache < 6 h | Served from cache |
+| Offline, cache stale | `ForecastError.offline` |
+| Another location | Cache miss |
+
+All 4 new tests in `ForecastCacheTests` pass."""
+
+
+def forecast_turn():
+    think("The user wants the hourly forecast to work offline. First find where hourly data is fetched, "
+          "then add a small disk cache keyed by location, fall back to it when the request fails, "
+          "and cover it with tests. A max age keeps stale data from looking current.", 1.8)
+    say("I'll start by finding where the hourly forecast is fetched.", 0.7)
+    tool("Grep", {"pattern": "func fetchHourly", "path": "Sources", "output_mode": "content", "-n": True},
+         "Sources/Aurora/Services/ForecastService.swift:42:    func fetchHourly(for location: Location) async throws -> [HourlyForecast] {", 0.5)
+    tool("Read", {"file_path": p("Sources/Aurora/Services/ForecastService.swift"), "offset": 38, "limit": 13},
+         FORECAST_SERVICE, 0.45)
+    say("Every call goes straight to the network, so with no connection the hourly view is empty. "
+        "I'll add a small `ForecastCache` actor and fall back to it when a request fails.", 1.6)
+    tool("Write", {"file_path": p("Sources/Aurora/Services/ForecastCache.swift"), "content": CACHE_FILE},
+         "File created successfully at: " + p("Sources/Aurora/Services/ForecastCache.swift"), 0.5)
+    tool("Edit", {"file_path": p("Sources/Aurora/Services/ForecastService.swift"), "old_string": OLD_FETCH, "new_string": NEW_FETCH},
+         "The file " + p("Sources/Aurora/Services/ForecastService.swift") + " has been updated successfully.", 0.5)
+    tool("Write", {"file_path": p("Tests/AuroraTests/ForecastCacheTests.swift"), "content": TESTS_FILE},
+         "File created successfully at: " + p("Tests/AuroraTests/ForecastCacheTests.swift"), 0.45)
+    say("Now I'll run the new tests.", 0.5)
+    tool("Bash", {"command": "swift test --filter ForecastCacheTests", "description": "Run the forecast cache tests"},
+         TEST_OUTPUT, 1.6, ask="Run the forecast cache tests")
+    say("All passing. I'll have a reviewer agent look over the change before wrapping up.", 0.9)
+    agent("Review the offline cache change", "code-reviewer",
+          "Review ForecastCache.swift and the fetchHourly change for correctness, thread safety and edge cases.",
+          [lambda: tool("Read", {"file_path": p("Sources/Aurora/Services/ForecastCache.swift")}, CACHE_FILE, 1.1),
+           lambda: tool("Read", {"file_path": p("Sources/Aurora/Services/ForecastService.swift")}, FORECAST_SERVICE, 0.9),
+           lambda: tool("Grep", {"pattern": "isConnectivity", "path": "Sources"},
+                        "Sources/Aurora/Support/URLError+Connectivity.swift:4:    var isConnectivity: Bool {", 0.8),
+           lambda: say("The actor keeps disk access serialized, and the max age check is correct. "
+                       "No blocking issues.", 1.0)],
+          "No blocking issues. The actor serializes disk access, stale entries are rejected, and the offline "
+          "fallback only triggers on connectivity errors.", (21950, 4))
+    say(SUMMARY, 3.4)
+
+
+def generic_turn(text):
+    say("This is the Linnet demo build, so replies are scripted. Try asking about the forecast cache.", 1.2)
+
+
+def run_turn(user_text):
+    log_line({"type": "user", "message": {"role": "user", "content": user_text}})
+    system("init", model=state["model"], cwd=CWD, tools=["Bash", "Read", "Edit", "Write", "Grep", "Glob", "Agent"],
+           slash_commands=["btw", "compact", "context", "init", "review", "security-review"],
+           permissionMode=state["mode"], apiKeySource="none")
+    emit({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "unifiedWindows": {
+        "five_hour": {"utilization": 0.24, "resetsAt": time.time() + 2 * 3600},
+        "seven_day": {"utilization": 0.41, "resetsAt": time.time() + 3 * 86400}}}})
+    started = time.time()
+    if "forecast" in user_text.lower() or "offline" in user_text.lower():
+        forecast_turn()
+    else:
+        generic_turn(user_text)
+    emit({"type": "result", "subtype": "success", "is_error": False, "duration_ms": int((time.time() - started) * 1000),
+          "num_turns": 9, "result": "Done.", "session_id": SESSION_ID, "total_cost_usd": 0,
+          "usage": {"input_tokens": 12, "output_tokens": out_tokens, "cache_read_input_tokens": 41200,
+                    "cache_creation": {"ephemeral_1h_input_tokens": 2048, "ephemeral_5m_input_tokens": 0}}})
+
+
+def main():
+    threading.Thread(target=reader, daemon=True).start()
+    while True:
+        with user_cv:
+            while not user_queue:
+                user_cv.wait()
+            o = user_queue.pop(0)
+        if o is None:
+            return
+        content = (o.get("message") or {}).get("content")
+        if isinstance(content, list):
+            text = "\n".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
+        else:
+            text = str(content or "")
+        run_turn(text)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (BrokenPipeError, KeyboardInterrupt):
+        pass

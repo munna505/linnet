@@ -247,6 +247,7 @@ struct PermissionCard: View {
             HStack(spacing: 10) {
                 pill("Allow", key: "↩", color: Theme.green, filled: true) { session.answerPermission(allow: true) }
                     .keyboardShortcut(.return, modifiers: [])
+                    .demoTarget("permissionAllow")
                 if !request.suggestions.isEmpty {
                     pill("Always allow", key: "⌘↩", color: Theme.green, filled: false) { session.answerPermission(allow: true, always: true) }
                         .keyboardShortcut(.return, modifiers: .command)

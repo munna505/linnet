@@ -2,6 +2,8 @@
 
 A small native SwiftUI Mac app for Claude Code. It drives your installed `claude` CLI in headless stream-JSON mode, so it uses your existing login/subscription, CLAUDE.md, memory, MCP servers (including Claude in Chrome), skills and subagents, exactly like the terminal.
 
+![Linnet: switching projects, a streaming turn with tool cards, a permission prompt and a subagent](docs/media/demo.gif)
+
 > Linnet is an independent, unofficial project. It is not affiliated with, endorsed by, or sponsored by Anthropic. "Claude" and "Claude Code" are trademarks of Anthropic, PBC.
 
 ## Install
@@ -49,6 +51,20 @@ You can always check the source in this repo or build it yourself (below).
 - Drag & drop images anywhere, ⌘V pastes images, attach button
 - `/` slash-command menu, Esc interrupts, ⌘N new session, ⌘+/⌘− text size
 - Notification + dock bounce when a background session finishes
+
+| Project switcher | Inline permission cards | Subagent map |
+|---|---|---|
+| ![Project switcher](docs/media/project-switcher.png) | ![Permission card](docs/media/permission.png) | ![Agent map](docs/media/agents.png) |
+
+## Demo video
+
+The GIF and screenshots above are recorded automatically with made-up projects and chats. Nothing comes from your real `~/.claude`:
+
+```sh
+scripts/demo/record.sh          # dark + light; or: record.sh dark
+```
+
+See [`scripts/demo/README.md`](scripts/demo/README.md) for how it works.
 
 ## Self-tests
 
