@@ -61,7 +61,7 @@ final class AuthManager {
     @ObservationIgnored private var checkGeneration = 0
 
     private init() {
-        if let snap = ProcessInfo.processInfo.environment["CN_SNAPSHOT_AUTHGATE"] {
+        if let snap = ProcessInfo.processInfo.environment["LINNET_SNAPSHOT_AUTHGATE"] {
             switch snap {
             case "login": state = .needsLogin
             case "missing": state = .cliMissing
@@ -71,7 +71,7 @@ final class AuthManager {
     }
 
     func check(reprobeSettings: Bool = false) {
-        if ProcessInfo.processInfo.environment["CN_SNAPSHOT_AUTHGATE"] != nil { return }
+        if ProcessInfo.processInfo.environment["LINNET_SNAPSHOT_AUTHGATE"] != nil { return }
         checkGeneration += 1
         let gen = checkGeneration
         isChecking = true

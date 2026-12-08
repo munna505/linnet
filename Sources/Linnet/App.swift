@@ -245,14 +245,14 @@ struct RootView: View {
         .animation(.easeOut(duration: 0.18), value: auth.state)
         .background(WindowChrome(titlebarHeight: $titlebarHeight))
         .onAppear {
-            if ProcessInfo.processInfo.environment["CN_SNAPSHOT_LIGHTBOX"] != nil {
+            if ProcessInfo.processInfo.environment["LINNET_SNAPSHOT_LIGHTBOX"] != nil {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2) { Lightbox.shared.show(NSApp.applicationIconImage) }
             }
-            if ProcessInfo.processInfo.environment["CN_SNAPSHOT_SESSION"] == "new" {
+            if ProcessInfo.processInfo.environment["LINNET_SNAPSHOT_SESSION"] == "new" {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { win.newSession() }
-            } else if ProcessInfo.processInfo.environment["CN_SNAPSHOT_SESSION"] != nil {
+            } else if ProcessInfo.processInfo.environment["LINNET_SNAPSHOT_SESSION"] != nil {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                    let want = ProcessInfo.processInfo.environment["CN_SNAPSHOT_SESSION"] ?? ""
+                    let want = ProcessInfo.processInfo.environment["LINNET_SNAPSHOT_SESSION"] ?? ""
                     if let m = app.index.sessions.first(where: { $0.id == want }) ?? app.index.sessions.first(where: { win.belongs($0.cwd) }) { win.select(m) }
                 }
             }
@@ -348,8 +348,8 @@ struct SessionView: View {
         .background(Theme.bg, ignoresSafeAreaEdges: [])
         .overlay { LightboxView() }
         .overlay(alignment: .bottom) {
-            // Debug: popovers don't show up in CN_SNAPSHOT renders, so draw the agent map inline.
-            if ProcessInfo.processInfo.environment["CN_SNAPSHOT_AGENTMAP"] != nil, !session.agents.isEmpty {
+            // Debug: popovers don't show up in LINNET_SNAPSHOT renders, so draw the agent map inline.
+            if ProcessInfo.processInfo.environment["LINNET_SNAPSHOT_AGENTMAP"] != nil, !session.agents.isEmpty {
                 AgentMap(session: session).frame(width: 460)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                     .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.border))
@@ -448,7 +448,7 @@ final class ChromeHookView: NSView {
         w.titlebarAppearsTransparent = true
         w.titlebarSeparatorStyle = .none
         report()
-        if let out = ProcessInfo.processInfo.environment["CN_SNAPSHOT"] {
+        if let out = ProcessInfo.processInfo.environment["LINNET_SNAPSHOT"] {
             // Debug: dump the titlebar state and a rendering of the whole window after launch settles.
             for t in [1.0, 4.0] {
                 DispatchQueue.main.asyncAfter(deadline: .now() + t) { [weak w] in

@@ -55,7 +55,7 @@ final class ThemeSettings {
     private init() {
         let v = UserDefaults.standard.double(forKey: "fontSize")
         self.baseSize = v > 0 ? min(24, max(11, v)) : Self.defaultSize
-        let raw = ProcessInfo.processInfo.environment["CN_SNAPSHOT_APPEARANCE"]
+        let raw = ProcessInfo.processInfo.environment["LINNET_SNAPSHOT_APPEARANCE"]
             ?? UserDefaults.standard.string(forKey: "appearance")
             ?? AppAppearance.system.rawValue
         self.appearance = AppAppearance(rawValue: raw) ?? .system

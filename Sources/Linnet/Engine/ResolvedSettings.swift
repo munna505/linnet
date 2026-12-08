@@ -88,16 +88,16 @@ final class ResolvedSettings {
                 if p.isRunning { ProcessRegistry.terminateTree(p) }
             }
             let payload =
-                #"{"type":"control_request","request_id":"cn-init","request":{"subtype":"initialize"}}"# + "\n" +
-                #"{"type":"control_request","request_id":"cn-settings","request":{"subtype":"get_settings"}}"# + "\n" +
-                #"{"type":"control_request","request_id":"cn-usage","request":{"subtype":"get_usage","skip_behaviors":true,"detached":true}}"# + "\n"
+                #"{"type":"control_request","request_id":"linnet-init","request":{"subtype":"initialize"}}"# + "\n" +
+                #"{"type":"control_request","request_id":"linnet-settings","request":{"subtype":"get_settings"}}"# + "\n" +
+                #"{"type":"control_request","request_id":"linnet-usage","request":{"subtype":"get_usage","skip_behaviors":true,"detached":true}}"# + "\n"
             try? inp.fileHandleForWriting.write(contentsOf: Data(payload.utf8))
             let killer = DispatchWorkItem { if p.isRunning { ProcessRegistry.terminateTree(p) } }
             DispatchQueue.global().asyncAfter(deadline: .now() + 15, execute: killer)
             defer { killer.cancel() }
 
             var buf = Data()
-            var remaining: Set<String> = ["cn-init", "cn-settings", "cn-usage"]
+            var remaining: Set<String> = ["linnet-init", "linnet-settings", "linnet-usage"]
             while !remaining.isEmpty {
                 let d = out.fileHandleForReading.availableData
                 if d.isEmpty { break }
@@ -111,15 +111,15 @@ final class ResolvedSettings {
                     remaining.remove(rid)
                     let inner = outer["response"] as? JSON
                     switch rid {
-                    case "cn-init":
+                    case "linnet-init":
                         if let rawModels = inner?["models"] as? [JSON] {
                             DispatchQueue.main.async { self.applyModels(rawModels) }
                         }
-                    case "cn-settings":
+                    case "linnet-settings":
                         if let applied = inner?["applied"] as? JSON {
                             DispatchQueue.main.async { self.apply(applied) }
                         }
-                    case "cn-usage":
+                    case "linnet-usage":
                         if let inner {
                             DispatchQueue.main.async { UsageStore.shared.updateFromUsageResponse(inner) }
                         }

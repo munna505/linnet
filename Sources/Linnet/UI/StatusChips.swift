@@ -102,7 +102,7 @@ struct AgentMap: View {
         }
         .background(Theme.bg)
         .onAppear {
-            if ProcessInfo.processInfo.environment["CN_SNAPSHOT_AGENTMAP"] == "detail" { selected = sorted.first }
+            if ProcessInfo.processInfo.environment["LINNET_SNAPSHOT_AGENTMAP"] == "detail" { selected = sorted.first }
         }
     }
 

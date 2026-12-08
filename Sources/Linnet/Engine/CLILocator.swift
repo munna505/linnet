@@ -85,13 +85,13 @@ enum CLILocator {
         return r
     }
 
-    private static let envSentinel = Data("\0__CN_ENV__\0".utf8)
+    private static let envSentinel = Data("\0__LINNET_ENV__\0".utf8)
 
     private static func loginShellEnvironment() -> [String: String] {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/zsh")
         // Sentinel isolates `env -0` from any stdout emitted by interactive shell startup (.zshrc).
-        p.arguments = ["-l", "-i", "-c", "printf '\\0__CN_ENV__\\0'; env -0"]
+        p.arguments = ["-l", "-i", "-c", "printf '\\0__LINNET_ENV__\\0'; env -0"]
         let out = Pipe()
         p.standardOutput = out
         p.standardError = FileHandle.nullDevice
