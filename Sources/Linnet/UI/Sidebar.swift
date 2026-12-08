@@ -121,7 +121,9 @@ struct Sidebar: View {
 
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 2, pinnedViews: []) {
-                            ForEach(unsaved) { s in
+                            // Distinct identity from the indexed rows below: once the CLI writes the file the
+                            // chat moves there, and a shared id made the lazy stack keep this stale "new" row.
+                            ForEach(unsaved, id: \.unsavedKey) { s in
                                 row(id: s.id, title: s.title, subtitle: "new", running: s.isRunning) { win.selectedID = s.id }
                             }
                             ForEach(currentGroups, id: \.cwd) { g in
@@ -450,7 +452,8 @@ struct Sidebar: View {
     }
 
     private func relative(_ d: Date) -> String {
-        Self.relFormatter.localizedString(for: d, relativeTo: .now)
+        // A file written a moment ago can carry a timestamp a hair ahead of now, which read "in 0s".
+        Self.relFormatter.localizedString(fromTimeInterval: min(-1, d.timeIntervalSinceNow))
     }
 }
 
@@ -534,6 +537,10 @@ struct SidebarRow: View {
 /// Material-style outlined trash can; turns red on hover.
 private extension SessionMeta {
     var archiveKey: String { "archived:" + id }
+}
+
+private extension LiveSession {
+    var unsavedKey: String { "unsaved:" + id }
 }
 
 struct DeleteIconButton: View {
