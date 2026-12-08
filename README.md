@@ -23,10 +23,20 @@ Linnet is the middle ground: a **small, native Mac app** that does one thing wel
 | Reading long replies | Rendered markdown, tables, code blocks, easy scrolling | Terminal scrollback | Good | Good |
 | Time until you can type | As fast as any Mac app | Fast | Wait for VS Code and the extension | Electron app start |
 | App size (measured on one Mac) | **6 MB** | n/a | VS Code + extension | 670 MB |
-| Memory in use (measured on one Mac) | **~100 MB** | Low | VS Code + extension | ~560 MB |
+| Memory used by the app itself | **173 MB** | n/a | VS Code + extension | 931 MB |
 | Features | Focused on Claude Code chats | Full Claude Code | Full Claude Code + editor | The most features |
 
-Memory is the app's total. It leaves out the `claude` CLI itself, which every option runs.
+### Memory, measured side by side
+
+We ran **4 Claude Code sessions in each app** on the same Mac and measured memory with macOS's physical footprint (the number Activity Monitor shows):
+
+|  | Linnet | Claude desktop app |
+|---|---|---|
+| The app itself | **173 MB** | **931 MB** |
+| Each Claude Code session | ~165 MB | ~150 MB |
+| Total with 4 sessions | **≈ 0.86 GB** | **≈ 1.54 GB** |
+
+Each session is a separate `claude` process and uses about the same memory in either app. The difference is the app itself: **Linnet uses about a fifth of the memory of the Claude desktop app**, and that gap stays the same no matter how many sessions you run.
 
 ## Features
 
