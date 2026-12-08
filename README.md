@@ -2,6 +2,8 @@
 
 A small native SwiftUI Mac app for Claude Code. It drives your installed `claude` CLI in headless stream-JSON mode, so it uses your existing login/subscription, CLAUDE.md, memory, MCP servers (including Claude in Chrome), skills and subagents, exactly like the terminal.
 
+> Linnet is an independent, unofficial project. It is not affiliated with, endorsed by, or sponsored by Anthropic. "Claude" and "Claude Code" are trademarks of Anthropic, PBC.
+
 ## Build & run
 
 ```sh

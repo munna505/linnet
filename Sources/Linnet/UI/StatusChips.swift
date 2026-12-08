@@ -58,7 +58,7 @@ struct AgentsChip: View {
             .popover(isPresented: $open, arrowEdge: .top) {
                 AgentMap(session: session)
                     .frame(width: 460)
-                    .preferredColorScheme(.dark)
+                    .preferredColorScheme(ThemeSettings.shared.appearance.colorScheme)
             }
         }
     }

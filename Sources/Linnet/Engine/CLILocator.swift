@@ -12,6 +12,42 @@ enum CLILocator {
     private static var cachedEnv: [String: String]?
     private static let lock = NSLock()
 
+    /// Fast binary check without waiting on a login shell (for startup auth & settings probes).
+    static func fastBinaryPath() -> String? {
+        lock.lock()
+        let cachedBin = cached?.binary
+        lock.unlock()
+        if let cachedBin, FileManager.default.isExecutableFile(atPath: cachedBin) {
+            return cachedBin
+        }
+        var candidates: [String] = []
+        if let saved = UserDefaults.standard.string(forKey: "claudeBinary") { candidates.append(saved) }
+        if let path = ProcessInfo.processInfo.environment["PATH"] {
+            candidates += path.split(separator: ":").map { "\($0)/claude" }
+        }
+        candidates += [
+            NSHomeDirectory() + "/.local/bin/claude",
+            "/opt/homebrew/bin/claude",
+            "/usr/local/bin/claude",
+        ]
+        return candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) })
+    }
+
+    static func invalidate() {
+        lock.lock()
+        cached = nil
+        lock.unlock()
+    }
+
+    static func setCustomBinary(_ path: String?) {
+        if let path, !path.isEmpty {
+            UserDefaults.standard.set(path, forKey: "claudeBinary")
+        } else {
+            UserDefaults.standard.removeObject(forKey: "claudeBinary")
+        }
+        invalidate()
+    }
+
     /// The login-shell probe takes ~1s (it loads .zshrc). Run it in the background at launch so the
     /// first message doesn't freeze the UI waiting for it.
     static func warmUp() {

@@ -212,7 +212,8 @@ struct Sidebar: View {
                         highlightedIndex: $highlightedIndex,
                         scrollTrigger: scrollTrigger,
                         folderName: folderName,
-                        onSelect: selectProject
+                        onSelect: selectProject,
+                        onRemove: removeProject
                     )
                     .background(AnchorView { clickMonitor.menuView = $0 })
                     .padding(.horizontal, 12)
@@ -239,7 +240,7 @@ struct Sidebar: View {
 
     private var projectFolders: [String] {
         var list = app.recentProjects
-        if let cur = win.project, !list.contains(cur), FileManager.default.fileExists(atPath: cur) {
+        if let cur = win.project, !list.contains(cur), !app.hiddenProjects.contains(cur), FileManager.default.fileExists(atPath: cur) {
             list.insert(cur, at: 0)
         }
         return list
@@ -297,6 +298,13 @@ struct Sidebar: View {
         withAnimation(.easeOut(duration: 0.1)) { pickerOpen = false }
         pickerQuery = ""
         pickerFocused = false
+    }
+
+    private func removeProject(_ folder: String) {
+        withAnimation(.easeOut(duration: 0.15)) { app.hideProject(folder) }
+        let count = filteredFolders.count
+        if highlightedIndex >= count { highlightedIndex = max(0, count - 1) }
+        pickerFocused = true
     }
 
     private func selectProject(_ folder: String) {
@@ -473,7 +481,7 @@ struct SidebarRow: View {
     var body: some View {
         HStack(spacing: 8) {
             ZStack {
-                if running { BloomSpinner(size: 12) }
+                if running { PuzzleCubeSpinner(size: 12) }
                 else {
                     Circle().fill(isOpen ? Theme.accent.opacity(0.8) : Theme.faint.opacity(0.0))
                         .frame(width: 5, height: 5)
@@ -482,7 +490,7 @@ struct SidebarRow: View {
             .frame(width: 12)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(Theme.font(Theme.baseSize))
-                    .foregroundStyle(selected ? Color.white : Theme.text)
+                    .foregroundStyle(selected ? Theme.textStrong : Theme.text)
                     .lineLimit(1)
                 Text(subtitle).font(Theme.font(Theme.baseSize - 3)).foregroundStyle(Theme.faint)
             }
@@ -529,6 +537,7 @@ private extension SessionMeta {
 }
 
 struct DeleteIconButton: View {
+    var help: String = "Delete permanently"
     let action: () -> Void
     @State private var hover = false
     var body: some View {
@@ -542,7 +551,7 @@ struct DeleteIconButton: View {
         }
         .buttonStyle(.plain)
         .onHover { h in withAnimation(.easeOut(duration: 0.12)) { hover = h } }
-        .help("Delete permanently")
+        .help(help)
     }
 }
 
@@ -574,7 +583,9 @@ struct ProjectDropdownList: View {
     let scrollTrigger: Int
     let folderName: (String) -> String
     let onSelect: (String) -> Void
+    let onRemove: (String) -> Void
     @State private var measuredHeight: CGFloat?
+    @State private var hovered: String?
 
     private var targetHeight: CGFloat {
         let fallback = min(CGFloat(max(1, folders.count)) * 31 + 12, 280)
@@ -604,10 +615,13 @@ struct ProjectDropdownList: View {
                                             .frame(width: 16)
                                         Text(folderName(p))
                                             .font(isCurrent || isHighlighted ? Theme.bold(Theme.baseSize - 1) : Theme.font(Theme.baseSize - 1))
-                                            .foregroundStyle(isCurrent || isHighlighted ? Color.white : Theme.text)
+                                            .foregroundStyle(isCurrent || isHighlighted ? Theme.textStrong : Theme.text)
                                             .lineLimit(1)
                                         Spacer(minLength: 0)
-                                        if isHighlighted && !isCurrent {
+                                        if hovered == p {
+                                            DeleteIconButton(help: "Remove from list") { onRemove(p) }
+                                                .padding(.vertical, -4)
+                                        } else if isHighlighted && !isCurrent {
                                             Text("↩")
                                                 .font(Theme.font(Theme.baseSize - 3))
                                                 .foregroundStyle(Theme.faint)
@@ -626,7 +640,9 @@ struct ProjectDropdownList: View {
                                 }
                                 .buttonStyle(.plain)
                                 .id(p)
-                                .onHover { h in if h { highlightedIndex = idx } }
+                                .onHover { h in
+                                    if h { highlightedIndex = idx; hovered = p } else if hovered == p { hovered = nil }
+                                }
                                 .help(p.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
                             }
                         }
@@ -644,7 +660,7 @@ struct ProjectDropdownList: View {
         }
         .background(RoundedRectangle(cornerRadius: 10).fill(Theme.surface))
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.border))
-        .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
+        .shadow(color: Color.black.opacity(0.22), radius: 14, y: 6)
     }
 }
 
@@ -701,6 +717,9 @@ struct UsageFooter: View {
         VStack(alignment: .leading, spacing: 10) {
             bar("5-hour", usage.fiveHour)
             bar("Weekly", usage.sevenDay)
+            if let fable = usage.fable {
+                bar(fable.label, RateWindow(utilization: fable.utilization, resetsAt: fable.resetsAt))
+            }
         }
         .padding(14)
         .background(Theme.surface.opacity(0.6))

@@ -15,6 +15,7 @@ struct TranscriptView: View {
 
     var body: some View {
         let fontSize = ThemeSettings.shared.baseSize
+        let appearance = ThemeSettings.shared.appearance
         ZStack(alignment: .top) {
             TranscriptTableView(
                 session: session,
@@ -23,6 +24,7 @@ struct TranscriptView: View {
                 pendingPermission: session.pendingPermission,
                 loadingHistory: session.loadingHistory,
                 fontSize: fontSize,
+                appearance: appearance,
                 scrollState: scrollState
             )
             if session.items.isEmpty && !session.isRunning && session.pendingPermission == nil {
@@ -108,14 +110,18 @@ private struct TranscriptCellWrapper<Content: View>: View {
             .padding(.horizontal, 28)
             .frame(maxWidth: 920)
             .frame(maxWidth: .infinity)
+            .fixedSize(horizontal: false, vertical: true)
+        // Pin content to the top of the cell: while a growing row and its hosting view briefly disagree
+        // on height, SwiftUI would otherwise center the overflow and the text would bob up and down.
         if trackHeightChanges {
             base.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { oldH, newH in
                 if oldH > 0, abs(oldH - newH) > 0.5 {
                     onHeightChanged?(newH)
                 }
             }
+            .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
         } else {
-            base
+            base.frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
         }
     }
 }
@@ -138,6 +144,10 @@ private final class HostingTableCell<Content: View>: NSTableCellView {
     let hostingView: MeasuringHostingView<Content>
     var isConfiguring = false
     var rowID: String = ""
+
+    // Top-origin coordinates: if the row grows before the hosting view re-lays out, the content
+    // stays anchored to the top instead of sliding down for a frame.
+    override var isFlipped: Bool { true }
 
     init(identifier: NSUserInterfaceItemIdentifier, rootView: Content) {
         self.hostingView = MeasuringHostingView(rootView: rootView)
@@ -227,14 +237,7 @@ private final class ToolCardCellView: NSTableCellView {
     private var onShowAllDiff: (() -> Void)?
     private var onDetailHeightInvalidated: (() -> Void)?
 
-    private static let surfaceCG = NSColor(hex: 0x333333).cgColor
-    private static let borderCG = NSColor(hex: 0x484848).cgColor
-    private static let accent2Color = NSColor(hex: 0xF2B880)
-    private static let greenColor = NSColor(hex: 0x86D9A7)
-    private static let redColor = NSColor(hex: 0xF08585)
-    private static let dimColor = NSColor(hex: 0xA7A7A7)
-    private static let faintColor = NSColor(hex: 0x858585)
-    private static let titleColor = NSColor.white.withAlphaComponent(0.9)
+    private static var titleColor: NSColor { Theme.nsTextStrong.withAlphaComponent(0.9) }
     private static var iconCache: [String: NSImage] = [:]
     private static let chevronRightImage = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?
         .withSymbolConfiguration(.init(pointSize: 9, weight: .bold))
@@ -277,9 +280,7 @@ private final class ToolCardCellView: NSTableCellView {
         cardView.translatesAutoresizingMaskIntoConstraints = false
         cardView.wantsLayer = true
         cardView.layer?.cornerRadius = 10
-        cardView.layer?.backgroundColor = Self.surfaceCG
         cardView.layer?.borderWidth = 1
-        cardView.layer?.borderColor = Self.borderCG
         columnBox.addSubview(cardView)
 
         indentConstraint = cardView.leadingAnchor.constraint(equalTo: columnBox.leadingAnchor, constant: 28)
@@ -320,7 +321,7 @@ private final class ToolCardCellView: NSTableCellView {
         headerView.addSubview(nameLabel)
 
         summaryLabel.translatesAutoresizingMaskIntoConstraints = false
-        summaryLabel.textColor = Self.dimColor
+        summaryLabel.textColor = Theme.nsDim
         summaryLabel.lineBreakMode = .byTruncatingMiddle
         summaryLabel.maximumNumberOfLines = 1
         summaryLabel.cell?.usesSingleLineMode = true
@@ -335,7 +336,7 @@ private final class ToolCardCellView: NSTableCellView {
         headerView.addSubview(spinner)
 
         diffStatLabel.translatesAutoresizingMaskIntoConstraints = false
-        diffStatLabel.textColor = Self.dimColor
+        diffStatLabel.textColor = Theme.nsDim
         diffStatLabel.maximumNumberOfLines = 1
         diffStatLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         diffStatLabel.setContentHuggingPriority(.required, for: .horizontal)
@@ -343,9 +344,10 @@ private final class ToolCardCellView: NSTableCellView {
 
         chevronView.translatesAutoresizingMaskIntoConstraints = false
         chevronView.image = Self.chevronRightImage
-        chevronView.contentTintColor = Self.faintColor
+        chevronView.contentTintColor = Theme.nsFaint
         chevronView.setContentCompressionResistancePriority(.required, for: .horizontal)
         headerView.addSubview(chevronView)
+        applyLayerColors()
 
         summaryToSpinnerConstraint = summaryLabel.trailingAnchor.constraint(lessThanOrEqualTo: spinner.leadingAnchor, constant: -8)
         summaryToDiffConstraint = summaryLabel.trailingAnchor.constraint(lessThanOrEqualTo: diffStatLabel.leadingAnchor, constant: -8)
@@ -427,10 +429,29 @@ private final class ToolCardCellView: NSTableCellView {
         }
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyLayerColors()
+    }
+
+    private func applyLayerColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            cardView.layer?.backgroundColor = Theme.nsSurface.cgColor
+            cardView.layer?.borderColor = Theme.nsBorder.cgColor
+            if let tool = boundTool {
+                let running = tool.result == nil
+                let statusNSColor: NSColor = running ? Theme.nsAccent2 : (tool.isError ? Theme.nsRed : Theme.nsGreen)
+                circleView.layer?.backgroundColor = statusNSColor.withAlphaComponent(0.15).cgColor
+            }
+        }
+    }
+
     private func updateStatus(_ tool: ToolCall) {
         let running = tool.result == nil
-        let statusNSColor: NSColor = running ? Self.accent2Color : (tool.isError ? Self.redColor : Self.greenColor)
-        circleView.layer?.backgroundColor = statusNSColor.withAlphaComponent(0.15).cgColor
+        let statusNSColor: NSColor = running ? Theme.nsAccent2 : (tool.isError ? Theme.nsRed : Theme.nsGreen)
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            circleView.layer?.backgroundColor = statusNSColor.withAlphaComponent(0.15).cgColor
+        }
         iconView.image = Self.cachedIcon(tool.icon)
         iconView.contentTintColor = statusNSColor
 
@@ -550,10 +571,6 @@ private final class ThinkingCellView: NSTableCellView {
     private var lastFontSize: CGFloat = 0
     private var onToggleOpen: (() -> Void)?
 
-    private static let purpleColor = NSColor(hex: 0xB79CFF)
-    private static let dimColor = NSColor(hex: 0xA7A7A7)
-    private static let faintColor = NSColor(hex: 0x858585)
-
     init(identifier: NSUserInterfaceItemIdentifier) {
         super.init(frame: .zero)
         self.identifier = identifier
@@ -606,15 +623,15 @@ private final class ThinkingCellView: NSTableCellView {
         sparkleView.translatesAutoresizingMaskIntoConstraints = false
         sparkleView.image = NSImage(systemSymbolName: "sparkle", accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 12, weight: .regular))
-        sparkleView.contentTintColor = Self.purpleColor
+        sparkleView.contentTintColor = Theme.nsPurple
         headerView.addSubview(sparkleView)
 
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        titleLabel.textColor = Self.dimColor
+        titleLabel.textColor = Theme.nsDim
         headerView.addSubview(titleLabel)
 
         chevronView.translatesAutoresizingMaskIntoConstraints = false
-        chevronView.contentTintColor = Self.faintColor
+        chevronView.contentTintColor = Theme.nsFaint
         headerView.addSubview(chevronView)
 
         NSLayoutConstraint.activate([
@@ -717,6 +734,7 @@ private struct TranscriptTableView: NSViewRepresentable {
     let pendingPermission: PermissionRequest?
     let loadingHistory: Bool
     let fontSize: CGFloat
+    let appearance: AppAppearance
     let scrollState: TranscriptScrollState
 
     func makeCoordinator() -> Coordinator {
@@ -770,6 +788,7 @@ private struct TranscriptTableView: NSViewRepresentable {
             pendingPermission: pendingPermission,
             loadingHistory: loadingHistory,
             fontSize: fontSize,
+            appearance: appearance,
             jumpToBottomTick: scrollState.jumpToBottomTick
         )
     }
@@ -784,10 +803,12 @@ private struct TranscriptTableView: NSViewRepresentable {
         private var rows: [TranscriptRowKind] = []
         private var rowIDs: [String] = []
         private var lastFontSize: CGFloat = ThemeSettings.shared.baseSize
+        private var lastAppearance: AppAppearance = ThemeSettings.shared.appearance
         private var lastJumpTick = 0
         private var lastPermissionID: String?
         private var lastTableWidth: CGFloat = 0
         private var lastTableHeight: CGFloat = 0
+        private var lastOriginY: CGFloat = 0
         private var stickToBottom = true
         private var isProgrammaticScroll = false
         /// True while a trackpad/wheel gesture (including momentum and the rubber-band bounce) is in
@@ -841,10 +862,49 @@ private struct TranscriptTableView: NSViewRepresentable {
 
         deinit {
             for o in observers { NotificationCenter.default.removeObserver(o) }
+            if let m = scrollMonitor { NSEvent.removeMonitor(m) }
+        }
+
+        private var scrollMonitor: Any?
+        private var routeGestureToTranscript = false
+
+        /// Nested horizontal scrollers (tables, code blocks, tool output) swallow vertical wheel events,
+        /// so scrolling stalls whenever the cursor is over one. Route vertical-dominant gestures that land
+        /// on a view that can't scroll vertically itself straight to the transcript scroll view.
+        private func installScrollRouting() {
+            scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+                self?.routeScroll(event) ?? event
+            }
+        }
+
+        private func routeScroll(_ event: NSEvent) -> NSEvent? {
+            guard let sv = scrollView, let window = sv.window, event.window === window else { return event }
+            let continuing = !event.momentumPhase.isEmpty
+                || event.phase.contains(.changed) || event.phase.contains(.ended) || event.phase.contains(.cancelled)
+            if continuing {
+                guard routeGestureToTranscript else { return event }
+                sv.scrollWheel(with: event)
+                return nil
+            }
+            routeGestureToTranscript = false
+            guard let cv = window.contentView else { return event }
+            let pt = cv.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow
+            guard let hit = cv.hitTest(pt), hit.isDescendant(of: sv) else { return event }
+            // Fingers down without motion yet: let the transcript stop any momentum.
+            if event.phase.contains(.mayBegin) { return event }
+            guard abs(event.scrollingDeltaY) >= abs(event.scrollingDeltaX) else { return event }
+            if let inner = hit.enclosingScrollView, inner !== sv, inner.isDescendant(of: sv),
+               let doc = inner.documentView, doc.frame.height > inner.contentView.bounds.height + 1 {
+                return event // inner view scrolls vertically on its own
+            }
+            routeGestureToTranscript = event.phase.contains(.began)
+            sv.scrollWheel(with: event)
+            return nil
         }
 
         func installObservers() {
             guard let scrollView, let tableView else { return }
+            installScrollRouting()
             let nc = NotificationCenter.default
             observers.append(nc.addObserver(
                 forName: NSView.boundsDidChangeNotification,
@@ -887,13 +947,29 @@ private struct TranscriptTableView: NSViewRepresentable {
         }
 
         private func handleBoundsChanged() {
-            guard !isProgrammaticScroll, let scrollView, let tableView else { return }
+            guard let scrollView, let tableView else { return }
+            let vis = scrollView.contentView.bounds
+            // Track every move (programmatic ones too) so the next user scroll's direction is measured
+            // from where the view really was.
+            let dy = vis.origin.y - lastOriginY
+            lastOriginY = vis.origin.y
+            guard !isProgrammaticScroll else { return }
             let h = tableView.bounds.height
             // Ignore frame-growth notifications before handleTableFrameChanged has re-pinned bottom.
             if stickToBottom && abs(h - lastTableHeight) > 0.5 { return }
-            let vis = scrollView.contentView.bounds
-            let isBottom = h <= vis.height || vis.maxY >= h - 60
-            if isUserScrolling && isBottom == stickToBottom { return }
+            let nearBottom = h <= vis.height || vis.maxY >= h - 60
+            let atVeryBottom = h <= vis.height || vis.maxY >= h - 2
+            var isBottom = stickToBottom
+            if !nearBottom {
+                isBottom = false
+            } else if dy < -0.5 && !atVeryBottom {
+                // Any upward scroll by the user, however small, stops following the stream; otherwise
+                // each new token would yank the view back down while they're trying to read.
+                isBottom = false
+            } else if dy > 0.5 || atVeryBottom {
+                isBottom = true
+            }
+            guard isBottom != stickToBottom || scrollState.atBottom != isBottom else { return }
             stickToBottom = isBottom
             if scrollState.atBottom != isBottom {
                 DispatchQueue.main.async { [weak self] in
@@ -944,6 +1020,7 @@ private struct TranscriptTableView: NSViewRepresentable {
             pendingPermission: PermissionRequest?,
             loadingHistory: Bool,
             fontSize: CGFloat,
+            appearance: AppAppearance,
             jumpToBottomTick: Int
         ) {
             guard let tableView else { return }
@@ -955,6 +1032,8 @@ private struct TranscriptTableView: NSViewRepresentable {
 
             let fontChanged = abs(fontSize - lastFontSize) > 0.1
             lastFontSize = fontSize
+            let appearanceChanged = appearance != lastAppearance
+            lastAppearance = appearance
 
             let userAppended = hasNewUserItem(oldIDs: rowIDs, newRows: newRows)
             let permArrived = pendingPermission?.id != nil && pendingPermission?.id != lastPermissionID
@@ -964,13 +1043,14 @@ private struct TranscriptTableView: NSViewRepresentable {
             let animatedJump = jumpToBottomTick != lastJumpTick
             lastJumpTick = jumpToBottomTick
 
-            if rowIDs.isEmpty || fontChanged {
+            if rowIDs.isEmpty || fontChanged || appearanceChanged {
+                if appearanceChanged { heightCache.removeAll() }
                 rows = newRows
                 rowIDs = newIDs
                 tableView.reloadData()
                 if !loadingHistory && !scrollState.revealed {
                     revealInitial()
-                } else if forceBottom {
+                } else if forceBottom || ((fontChanged || appearanceChanged) && stickToBottom) {
                     stickToBottom = true
                     scrollState.atBottom = true
                     if animatedJump { scrollToBottomAnimated() } else { scrollToBottomImmediate(force: true) }
@@ -1383,6 +1463,7 @@ private struct TranscriptTableView: NSViewRepresentable {
             NSAnimationContext.current.duration = 0
             tableView.noteHeightOfRows(withIndexesChanged: IndexSet(integer: row))
             NSAnimationContext.endGrouping()
+            tableView.layoutSubtreeIfNeeded()
             if wasAtBottom { scrollToBottomImmediate() }
             isProgrammaticScroll = false
         }
@@ -1435,6 +1516,9 @@ private struct TranscriptTableView: NSViewRepresentable {
                 NSAnimationContext.current.duration = 0
                 tableView.noteHeightOfRows(withIndexesChanged: changed)
                 NSAnimationContext.endGrouping()
+                // Re-lay out the resized cells now. Otherwise, when not pinned to the bottom (pinning
+                // forces layout), the cells keep their old height for one frame and the text jitters.
+                tableView.layoutSubtreeIfNeeded()
                 if wasAtBottom { self.scrollToBottomImmediate() }
                 self.isProgrammaticScroll = false
             }
@@ -1448,10 +1532,10 @@ struct EmptyState: View {
     let cwd: String
     var body: some View {
         VStack(spacing: 14) {
-            BloomSpinner(size: 44)
+            LinnetSpinner(size: 44)
             Text("What are we building?")
                 .font(Theme.bold(Theme.baseSize + 6))
-                .foregroundStyle(Color.white)
+                .foregroundStyle(Theme.textStrong)
             Text(cwd.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
                 .font(Theme.font(Theme.baseSize - 2))
                 .foregroundStyle(Theme.dim)
@@ -1540,16 +1624,16 @@ struct UserBubble: View {
                 if !text.isEmpty {
                     Text(text)
                         .font(Theme.font(Theme.baseSize))
-                        .foregroundStyle(Color.white.opacity(0.92))
+                        .foregroundStyle(Theme.textStrong.opacity(0.92))
                         .textSelection(.enabled)
                         .lineSpacing(5)
                         .padding(.horizontal, 14).padding(.vertical, 10)
                         .background(
                             RoundedRectangle(cornerRadius: 14)
-                                .fill(LinearGradient(colors: [Theme.user.opacity(0.16), Theme.user.opacity(0.08)],
+                                .fill(LinearGradient(colors: [Theme.userBubbleStart, Theme.userBubbleEnd],
                                                      startPoint: .topLeading, endPoint: .bottomTrailing))
                         )
-                        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.user.opacity(0.18)))
+                        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.userBubbleBorder))
                 }
             }
         }

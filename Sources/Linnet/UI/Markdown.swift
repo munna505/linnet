@@ -31,7 +31,8 @@ final class MDCache {
     }
 
     func inline(_ s: String, size: CGFloat) -> AttributedString {
-        let key = "\(Int((size * 2).rounded())):\(s)" as NSString
+        let appearanceKey = ThemeSettings.shared.appearance.rawValue
+        let key = "\(appearanceKey):\(Int((size * 2).rounded())):\(s)" as NSString
         if let b = inlineCache.object(forKey: key) { return b.v }
         let v = MDParser.buildInline(s, size: size)
         inlineCache.setObject(Box(v), forKey: key)
@@ -142,7 +143,7 @@ enum MDParser {
         for run in a.runs {
             if let intent = run.inlinePresentationIntent {
                 if intent.contains(.code) {
-                    a[run.range].foregroundColor = Theme.accent2
+                    a[run.range].foregroundColor = Theme.textStrong
                     a[run.range].font = Theme.mono(max(10, size - 1))
                     a[run.range].backgroundColor = Theme.surface2
                 }
@@ -216,12 +217,34 @@ struct MarkdownView: View, Equatable {
     /// ~1.5× line height, like Cursor's chat (SF's natural line height is ~1.2× the point size).
     private var leading: CGFloat { (size * 0.38).rounded() }
 
+    /// Consecutive prose blocks render as one native text view so selection can cross lines and blocks;
+    /// code, tables and rules stay as their own views.
+    private enum Segment { case prose([MDBlock]), other(MDBlock) }
+
+    private func segments(_ blocks: [MDBlock]) -> [Segment] {
+        var out: [Segment] = []
+        var run: [MDBlock] = []
+        for b in blocks {
+            if MDAttributed.isProse(b) { run.append(b); continue }
+            if !run.isEmpty { out.append(.prose(run)); run = [] }
+            out.append(.other(b))
+        }
+        if !run.isEmpty { out.append(.prose(run)) }
+        return out
+    }
+
     var body: some View {
         let blocks = useCache ? MDCache.shared.blocks(text) : MDParser.parse(text)
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { i, b in
-                block(b)
-                    .padding(.top, i == 0 ? 0 : gap(before: b))
+            ForEach(Array(segments(blocks).enumerated()), id: \.offset) { i, seg in
+                switch seg {
+                case .prose(let run):
+                    SelectableText(text: MDAttributed.build(run, size: size))
+                        .padding(.top, i == 0 ? 0 : gap(before: run[0]))
+                case .other(let b):
+                    block(b)
+                        .padding(.top, i == 0 ? 0 : gap(before: b))
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -307,25 +330,24 @@ struct TableBlock: View {
     let rows: [[String]]
     let size: CGFloat
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
-                ForEach(Array(rows.enumerated()), id: \.offset) { r, row in
-                    GridRow {
-                        ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
-                            Text(MDParser.inline(cell, size: size))
-                                .font(r == 0 ? Theme.bold(size) : Theme.font(size))
-                                .foregroundStyle(r == 0 ? Color.white : Theme.text)
-                                .textSelection(.enabled)
-                                .padding(.horizontal, 10).padding(.vertical, 6)
-                                .frame(maxWidth: 380, alignment: .leading)
-                        }
-                    }
-                    .background(r == 0 ? Theme.surface2 : (r % 2 == 0 ? Theme.surface : .clear))
+        let cols = rows.map(\.count).max() ?? 0
+        TableGridLayout(columns: cols) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { r, row in
+                ForEach(0..<cols, id: \.self) { c in
+                    let cell = c < row.count ? row[c] : ""
+                    Text(MDParser.inline(cell, size: size))
+                        .font(r == 0 ? Theme.bold(size) : Theme.font(size))
+                        .foregroundStyle(r == 0 ? Theme.textStrong : Theme.text)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .background(r == 0 ? Theme.surface2 : (r % 2 == 0 ? Theme.surface : .clear))
                 }
             }
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.border))
-            .clipShape(RoundedRectangle(cornerRadius: 8))
         }
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.border))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 }
 

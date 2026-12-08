@@ -154,18 +154,49 @@ struct RateWindow: Codable, Equatable {
     var resetsAt: Double
 }
 
-struct ModelOption: Identifiable, Hashable {
-    let id: String
+struct NamedRateWindow: Codable, Equatable {
+    var label: String
+    var utilization: Double
+    var resetsAt: Double
+}
+
+struct ModelOption: Identifiable, Hashable, Codable {
+    let id: String              // CLI value passed to --model / set_model (e.g. "opus", "claude-fable-5-1", "opusplan")
+    let resolvedModel: String   // e.g. "claude-opus-5-5"
     let label: String
-    static let all: [ModelOption] = [
-        .init(id: "claude-opus-5-5", label: "Opus 5.5"),
-        .init(id: "claude-sonnet-5-5", label: "Sonnet 5.5"),
-        .init(id: "claude-haiku-5-5", label: "Haiku 5.5"),
-        .init(id: "claude-fable-5-2", label: "Fable 5.2"),
+    let description: String?
+    let effortLevels: [String]?
+
+    func matches(_ modelID: String?) -> Bool {
+        guard let modelID, !modelID.isEmpty else { return false }
+        if modelID == id { return true }
+        // opusplan resolves to sonnet in-session; don't highlight opusplan when sonnet is active.
+        if id == "opusplan" { return false }
+        if modelID == resolvedModel || modelID.hasPrefix(resolvedModel + "-") { return true }
+        return false
+    }
+
+    static var all: [ModelOption] { ResolvedSettings.shared.models }
+
+    static let fallback: [ModelOption] = [
+        .init(id: "opus", resolvedModel: "claude-opus-5-5", label: "Opus 5.5", description: nil, effortLevels: nil),
+        .init(id: "sonnet", resolvedModel: "claude-sonnet-5-5", label: "Sonnet 5.5", description: nil, effortLevels: nil),
+        .init(id: "haiku", resolvedModel: "claude-haiku-5-5", label: "Haiku 5.5", description: nil, effortLevels: nil),
+        .init(id: "fable", resolvedModel: "claude-fable-5-2", label: "Fable 5.2", description: nil, effortLevels: nil),
     ]
+
     static func label(for id: String?) -> String {
-        guard let id else { return "Default" }
-        return all.first { id.hasPrefix($0.id) }?.label ?? id.replacingOccurrences(of: "claude-", with: "")
+        guard let id, !id.isEmpty else { return "Default" }
+        if let found = all.first(where: { $0.matches(id) }) { return found.label }
+        return id.replacingOccurrences(of: "claude-", with: "")
+    }
+
+    static func effortLevels(for id: String?) -> [String] {
+        if let id, let found = all.first(where: { $0.matches(id) }),
+           let levels = found.effortLevels, !levels.isEmpty {
+            return levels
+        }
+        return ["low", "medium", "high", "xhigh", "max"]
     }
 }
 

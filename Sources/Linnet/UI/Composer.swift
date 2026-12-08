@@ -7,6 +7,26 @@ final class ComposerState {
     var text = ""
     var attachments: [Attachment] = []
     var history: [String] = []
+    let dictation = Dictation()
+
+    /// Start/stop speech-to-text. Spoken words are appended after whatever is already typed.
+    func toggleDictation() {
+        let base = text.isEmpty || text.hasSuffix(" ") || text.hasSuffix("\n") ? text : text + " "
+        dictation.toggle { [weak self] spoken in
+            guard let self else { return }
+            self.text = base + spoken
+            self.lastDictated = self.text
+        }
+    }
+
+    /// Last text written by dictation; any other change while listening is a keyboard edit.
+    private var lastDictated: String?
+
+    /// Called on every text change: typing while the mic is on stops dictation so the edit sticks.
+    func textChanged(to new: String) {
+        guard dictation.isActive, new != lastDictated else { return }
+        dictation.stop()
+    }
 
     func add(images: [NSImage]) {
         DispatchQueue.global(qos: .userInitiated).async {
@@ -44,6 +64,11 @@ struct Composer: View {
                     .padding(.bottom, 8)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
+            if let sq = session.sideQuestion {
+                SideQuestionCard(state: sq) { session.sideQuestion = nil }
+                    .padding(.bottom, 8)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
             if !slashMatches.isEmpty {
                 SlashMenu(items: slashMatches, selected: slashIndex) { pick($0) }
                     .padding(.bottom, 8)
@@ -72,9 +97,10 @@ struct Composer: View {
                         }
                     }
                 }
+                HStack(alignment: .top, spacing: 6) {
                 ZStack(alignment: .topLeading) {
                     if state.text.isEmpty {
-                        Text(session.isRunning ? "Queue a follow-up…" : "Message Claude…")
+                        Text(placeholder)
                             .font(Theme.font(Theme.baseSize))
                             .foregroundStyle(Theme.faint)
                             .padding(.leading, 5).padding(.top, 1)
@@ -114,9 +140,15 @@ struct Composer: View {
                             slashIndex = min(slashMatches.count - 1, slashIndex + 1); return .handled
                         }
                         .onKeyPress(.escape) {
+                            if session.sideQuestion != nil { session.sideQuestion = nil; return .handled }
                             if session.isRunning { session.interrupt(); return .handled }
                             return .ignored
                         }
+                }
+                    // Sits directly above the send arrow.
+                    MicButton(dictation: state.dictation) { state.toggleDictation(); focused = true }
+                        .frame(width: 30)
+                        .offset(y: -4)
                 }
                 HStack(spacing: 6) {
                     ModelMenu(session: session)
@@ -145,11 +177,21 @@ struct Composer: View {
             .animation(.easeOut(duration: 0.2), value: focused)
         }
         .animation(.spring(duration: 0.3), value: slashMatches)
+        .animation(.spring(duration: 0.3), value: session.sideQuestion?.id)
         .animation(.spring(duration: 0.3), value: state.attachments.count)
         .animation(.spring(duration: 0.25), value: session.queued.count)
-        .onChange(of: state.text) { _, _ in slashIndex = 0 }
+        .onChange(of: state.text) { _, new in slashIndex = 0; state.textChanged(to: new) }
         .onAppear { focused = true }
-        .onChange(of: session.id) { _, _ in focused = true }
+        .onChange(of: session.id) { _, _ in slashIndex = 0; focused = true }
+    }
+
+    private var placeholder: String {
+        switch state.dictation.phase {
+        case .listening: return "Listening… speak now"
+        case .starting: return "Starting microphone…"
+        case .error(let msg): return msg
+        case .idle: return session.isRunning ? "Queue a follow-up…" : "Message Claude…"
+        }
     }
 
     private var sendButton: some View {
@@ -157,7 +199,7 @@ struct Composer: View {
             if session.isRunning && state.text.isEmpty && state.attachments.isEmpty {
                 Button { session.interrupt() } label: {
                     Image(systemName: "stop.fill").font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(Color.black)
+                        .foregroundStyle(Theme.bg)
                         .frame(width: 30, height: 30)
                         .background(Circle().fill(Theme.text))
                 }
@@ -166,7 +208,7 @@ struct Composer: View {
                 let ready = !state.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !state.attachments.isEmpty
                 Button { submit() } label: {
                     Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(Color.black)
+                        .foregroundStyle(Theme.onAccent)
                         .frame(width: 30, height: 30)
                         .background(Circle().fill(ready ? AnyShapeStyle(LinearGradient(colors: [Theme.accent, Theme.accent2], startPoint: .topLeading, endPoint: .bottomTrailing)) : AnyShapeStyle(Theme.faint)))
                         .scaleEffect(ready ? 1 : 0.92)
@@ -183,6 +225,12 @@ struct Composer: View {
     }
 
     private func submit() {
+        if state.dictation.isActive { state.dictation.stop() }
+        if state.text.trimmingCharacters(in: .whitespacesAndNewlines) == "/voice" {
+            state.text = ""
+            state.toggleDictation()
+            return
+        }
         let t = state.text
         guard !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !state.attachments.isEmpty else { return }
         session.send(text: t, attachments: state.attachments)
@@ -199,6 +247,29 @@ struct Composer: View {
     }
 }
 
+struct MicButton: View {
+    let dictation: Dictation
+    let action: () -> Void
+    var body: some View {
+        let active = dictation.isActive
+        Button(action: action) {
+            Image(systemName: active ? "mic.fill" : "mic")
+                .font(.system(size: 13))
+                .foregroundStyle(active ? Theme.red : Theme.text.opacity(0.85))
+                .padding(6)
+                .background(
+                    Circle().fill(Theme.red.opacity(active ? 0.15 + Double(dictation.level) * 0.35 : 0))
+                        .scaleEffect(active ? 1 + CGFloat(dictation.level) * 0.35 : 1)
+                        .animation(.easeOut(duration: 0.1), value: dictation.level)
+                )
+                .hoverHighlight(radius: 6)
+        }
+        .buttonStyle(.plain)
+        .keyboardShortcut("d", modifiers: [.command, .shift])
+        .help(active ? "Stop dictation (⇧⌘D)" : "Dictate (⇧⌘D)")
+    }
+}
+
 struct SlashMenu: View {
     let items: [String]
     let selected: Int
@@ -209,7 +280,7 @@ struct SlashMenu: View {
                 Button { pick(c) } label: {
                     HStack {
                         Text("/" + c).font(Theme.font(Theme.baseSize - 1))
-                            .foregroundStyle(i == selected ? Color.white : Theme.text)
+                            .foregroundStyle(i == selected ? Theme.textStrong : Theme.text)
                         Spacer()
                     }
                     .padding(.horizontal, 10).padding(.vertical, 5)
@@ -228,7 +299,7 @@ struct SlashMenu: View {
 struct ChipLabel: View {
     let icon: String
     let text: String
-    var tint: Color = Theme.dim
+    var tint: Color = Theme.text.opacity(0.85)
     var body: some View {
         HStack(spacing: 5) {
             Image(systemName: icon).font(.system(size: 10, weight: .semibold))
@@ -248,14 +319,58 @@ struct ModelMenu: View {
         Menu {
             ForEach(ModelOption.all) { m in
                 Button { session.setModel(m.id) } label: {
-                    if session.shownModel?.hasPrefix(m.id) == true { Label(m.label, systemImage: "checkmark") } else { Text(m.label) }
+                    if m.matches(session.shownModel) { Label(m.label, systemImage: "checkmark") } else { Text(m.label) }
                 }
             }
         } label: {
-            ChipLabel(icon: "cpu", text: ModelOption.label(for: session.shownModel), tint: Theme.accent2)
+            ChipLabel(icon: "cpu", text: ModelOption.label(for: session.shownModel), tint: Theme.text.opacity(0.85))
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
         .help("Model")
+    }
+}
+
+struct SideQuestionCard: View {
+    let state: SideQuestionState
+    let onDismiss: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("/btw")
+                    .font(Theme.bold(Theme.baseSize - 4))
+                    .foregroundStyle(Theme.accent)
+                Text(state.question)
+                    .font(Theme.font(Theme.baseSize - 2))
+                    .foregroundStyle(Theme.dim)
+                    .lineLimit(2)
+                Spacer(minLength: 0)
+                Button(action: onDismiss) {
+                    Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Theme.dim).padding(4).hoverHighlight(radius: 4)
+                }
+                .buttonStyle(.plain).help("Dismiss (Esc)")
+            }
+            if let a = state.answer {
+                ScrollView {
+                    MarkdownView(text: a, size: Theme.baseSize - 1, useCache: false)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 260)
+                .fixedSize(horizontal: false, vertical: true)
+            } else if let e = state.error {
+                Text(e).font(Theme.font(Theme.baseSize - 2)).foregroundStyle(.red).textSelection(.enabled)
+            } else {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Thinking on the side…").font(Theme.font(Theme.baseSize - 2)).foregroundStyle(Theme.faint)
+                }
+            }
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Theme.surface2))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.border))
     }
 }
 
@@ -313,9 +428,10 @@ struct EffortMenu: View {
     let session: LiveSession
     static let levels = ["low", "medium", "high", "xhigh", "max"]
     var body: some View {
+        let available = ModelOption.effortLevels(for: session.shownModel)
         Menu {
             Button("Default") { session.setEffort(nil) }
-            ForEach(Self.levels, id: \.self) { l in
+            ForEach(available, id: \.self) { l in
                 Button { session.setEffort(l) } label: {
                     if session.shownEffort == l { Label(l, systemImage: "checkmark") } else { Text(l) }
                 }
@@ -339,7 +455,7 @@ struct ModeMenu: View {
             }
         } label: {
             ChipLabel(icon: session.permissionMode.icon, text: session.permissionMode.label,
-                      tint: session.permissionMode == .bypassPermissions ? Theme.red : Theme.dim)
+                      tint: session.permissionMode == .bypassPermissions ? Theme.red : Theme.text.opacity(0.85))
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
         .help("Permission mode (⇧Tab)")

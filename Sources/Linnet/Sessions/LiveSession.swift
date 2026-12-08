@@ -8,11 +8,13 @@ final class UsageStore {
     static let shared = UsageStore()
     var fiveHour: RateWindow?
     var sevenDay: RateWindow?
+    var fable: NamedRateWindow?
 
     init() {
         let d = UserDefaults.standard
         if let a = d.data(forKey: "usage.5h") { fiveHour = try? JSONDecoder().decode(RateWindow.self, from: a) }
         if let b = d.data(forKey: "usage.7d") { sevenDay = try? JSONDecoder().decode(RateWindow.self, from: b) }
+        if let c = d.data(forKey: "usage.fable") { fable = try? JSONDecoder().decode(NamedRateWindow.self, from: c) }
     }
 
     func update(_ info: JSON) {
@@ -23,6 +25,46 @@ final class UsageStore {
         }
         if let f = win("five_hour") { fiveHour = f; UserDefaults.standard.set(try? JSONEncoder().encode(f), forKey: "usage.5h") }
         if let s = win("seven_day") { sevenDay = s; UserDefaults.standard.set(try? JSONEncoder().encode(s), forKey: "usage.7d") }
+        if let fb = win("seven_day_overage_included") {
+            let named = NamedRateWindow(label: "Fable", utilization: fb.utilization, resetsAt: fb.resetsAt)
+            fable = named
+            UserDefaults.standard.set(try? JSONEncoder().encode(named), forKey: "usage.fable")
+        }
+    }
+
+    func updateFromUsageResponse(_ resp: JSON) {
+        guard let rl = resp["rate_limits"] as? JSON else { return }
+        func parseISO(_ s: String?) -> Double {
+            guard let s, let d = AgentFiles.parseISO(s) else { return 0 }
+            return d.timeIntervalSince1970
+        }
+        func win(_ k: String) -> RateWindow? {
+            guard let o = rl[k] as? JSON, let u = o["utilization"] as? Double else { return nil }
+            return RateWindow(utilization: u / 100.0, resetsAt: parseISO(o["resets_at"] as? String))
+        }
+        if let f = win("five_hour") { fiveHour = f; UserDefaults.standard.set(try? JSONEncoder().encode(f), forKey: "usage.5h") }
+        if let s = win("seven_day") { sevenDay = s; UserDefaults.standard.set(try? JSONEncoder().encode(s), forKey: "usage.7d") }
+        if let scoped = rl["model_scoped"] as? [JSON] {
+            if let first = scoped.first, let u = first["utilization"] as? Double {
+                let name = (first["display_name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Fable"
+                let named = NamedRateWindow(label: name, utilization: u / 100.0, resetsAt: parseISO(first["resets_at"] as? String))
+                fable = named
+                UserDefaults.standard.set(try? JSONEncoder().encode(named), forKey: "usage.fable")
+            } else {
+                // Endpoint explicitly returned [] -> user does not have Fable / per-model weekly access.
+                fable = nil
+                UserDefaults.standard.removeObject(forKey: "usage.fable")
+            }
+        }
+    }
+
+    func clear() {
+        fiveHour = nil
+        sevenDay = nil
+        fable = nil
+        UserDefaults.standard.removeObject(forKey: "usage.5h")
+        UserDefaults.standard.removeObject(forKey: "usage.7d")
+        UserDefaults.standard.removeObject(forKey: "usage.fable")
     }
 }
 
@@ -42,10 +84,14 @@ final class LiveSession: Identifiable {
     var liveToolName: String?
     var pendingPermission: PermissionRequest?
     var model: String?
-    var effort: String? = UserDefaults.standard.string(forKey: "defaultEffort")
+    var effort: String? = {
+        let e = UserDefaults.standard.string(forKey: "defaultEffort")
+        return (e?.isEmpty == false) ? e : nil
+    }()
     var permissionMode: PermissionMode = PermissionMode(rawValue: UserDefaults.standard.string(forKey: "defaultPermissionMode") ?? "") ?? .manual
     var slashCommands: [String] = []
-    var costUSD: Double = 0
+    /// The latest `/btw` side question; shown above the composer, never added to the transcript.
+    var sideQuestion: SideQuestionState?
     var outputTokensThisTurn = 0
     var queued: [QueuedMessage] = []
     var historyLoaded = false
@@ -85,7 +131,8 @@ final class LiveSession: Identifiable {
         self.cwd = cwd
         self.title = title
         self.existsOnDisk = existsOnDisk
-        self.model = UserDefaults.standard.string(forKey: "defaultModel")
+        let m = UserDefaults.standard.string(forKey: "defaultModel")
+        self.model = (m?.isEmpty == false) ? m : nil
     }
 
     // MARK: history
@@ -144,6 +191,10 @@ final class LiveSession: Identifiable {
         if let p = process, p.isRunning, !needsRestart || isRunning { return p }
         process?.terminate()
         needsRestart = false
+        guard FileManager.default.fileExists(atPath: cwd) else {
+            appendItem(ChatItem(id: UUID().uuidString, kind: .notice("Folder does not exist: \(cwd)", isError: true)))
+            return nil
+        }
         startedWithoutModelOverride = (model == nil)
         do {
             let p = try ClaudeProcess(options: .init(cwd: cwd, sessionID: id, resume: existsOnDisk,
@@ -158,14 +209,17 @@ final class LiveSession: Identifiable {
                     self.isRunning = false
                     self.turnStarted = nil
                     let msg = err.isEmpty ? "Claude exited (code \(code))." : err.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let hint = msg.lowercased().contains("login") || msg.lowercased().contains("auth")
-                        ? "\n\nRun `claude` in a terminal once to log in." : ""
+                    let isAuthErr = Self.looksLikeAuthError(msg)
+                    if isAuthErr { AuthManager.shared.check() }
+                    let hint = isAuthErr ? "\n\nSign in to continue." : ""
                     self.appendItem(ChatItem(id: UUID().uuidString, kind: .notice(msg + hint, isError: true)))
                 }
             }
             process = p
             existsOnDisk = true
+            p.control(["subtype": "initialize"])
             p.control(["subtype": "get_settings"])
+            p.control(["subtype": "get_usage", "skip_behaviors": true, "detached": true])
             return p
         } catch {
             appendItem(ChatItem(id: UUID().uuidString, kind: .notice(error.localizedDescription, isError: true)))
@@ -177,11 +231,39 @@ final class LiveSession: Identifiable {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachments.isEmpty else { return }
         lastAccessed = Date()
+        if let q = Self.btwQuestion(trimmed) {
+            askSideQuestion(q)
+            return
+        }
         if isRunning {
             queued.append(QueuedMessage(text: trimmed, attachments: attachments))
             return
         }
         sendNow(text: trimmed, attachments: attachments)
+    }
+
+    /// Returns the question if `text` is a `/btw …` command.
+    static func btwQuestion(_ text: String) -> String? {
+        guard text.lowercased().hasPrefix("/btw") else { return nil }
+        let rest = text.dropFirst(4)
+        guard rest.isEmpty || rest.first!.isWhitespace else { return nil }
+        return rest.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func askSideQuestion(_ q: String) {
+        guard !q.isEmpty else {
+            sideQuestion = SideQuestionState(question: "", answer: nil, error: "Usage: /btw <question>")
+            return
+        }
+        let state = SideQuestionState(question: q)
+        sideQuestion = state
+        SideQuestion.ask(q, sessionID: existsOnDisk ? id : nil, cwd: cwd, model: shownModel) { [weak self] r in
+            guard let self, self.sideQuestion?.id == state.id else { return }
+            switch r {
+            case .success(let a): self.sideQuestion?.answer = a
+            case .failure(let e): self.sideQuestion?.error = e.localizedDescription
+            }
+        }
     }
 
     func removeQueued(id: UUID) {
@@ -265,6 +347,13 @@ final class LiveSession: Identifiable {
 
     // MARK: event reducer
 
+    private static func looksLikeAuthError(_ msg: String) -> Bool {
+        let lower = msg.lowercased()
+        return lower.contains("/login") || lower.contains("not logged in")
+            || lower.contains("invalid api key") || lower.contains("please run `claude`")
+            || lower.contains("authentication") || lower.contains("unauthorized")
+    }
+
     private func handle(_ e: JSON) {
         let type = e["type"] as? String ?? ""
         let parent = e["parent_tool_use_id"] as? String
@@ -275,6 +364,7 @@ final class LiveSession: Identifiable {
                     if model != nil { model = m } else { appliedModel = m }
                 }
                 slashCommands = (e["slash_commands"] as? [String]) ?? slashCommands
+                if !slashCommands.contains("btw") { slashCommands.insert("btw", at: 0) }
             } else {
                 handleTaskEvent(e)
             }
@@ -318,6 +408,12 @@ final class LiveSession: Identifiable {
                 appliedEffort = applied["effort"] as? String
                 if startedWithoutModelOverride && effort == nil { ResolvedSettings.shared.apply(applied) }
             }
+            if let models = ResolvedSettings.models(from: e) {
+                ResolvedSettings.shared.applyModels(models)
+            }
+            if let inner = (e["response"] as? JSON)?["response"] as? JSON, inner["rate_limits"] != nil {
+                UsageStore.shared.updateFromUsageResponse(inner)
+            }
         case "rate_limit_event":
             if let info = e["rate_limit_info"] as? JSON { UsageStore.shared.update(info) }
         case "result":
@@ -326,10 +422,14 @@ final class LiveSession: Identifiable {
             isRunning = false
             turnStarted = nil
             pendingPermission = nil
-            if let c = e["total_cost_usd"] as? Double { costUSD += c }
             if let u = e["usage"] as? JSON { touchCache(u) }
-            if e["is_error"] as? Bool == true {
+            let resultText = e["result"] as? String ?? ""
+            if wasInterrupted || resultText.hasPrefix("[ede_diagnostic]") {
+                // A user stop comes back as an error result carrying an internal diagnostic; show a quiet marker instead.
+                appendItem(ChatItem(id: UUID().uuidString, kind: .notice("Interrupted", isError: false)))
+            } else if e["is_error"] as? Bool == true {
                 let msg = (e["result"] as? String) ?? (e["errors"] as? [String])?.joined(separator: "\n") ?? "Error"
+                if Self.looksLikeAuthError(msg) { AuthManager.shared.check() }
                 appendItem(ChatItem(id: UUID().uuidString, kind: .notice(msg, isError: true)))
             }
             onTurnFinished?(self)
@@ -476,4 +576,12 @@ final class LiveSession: Identifiable {
         default: break
         }
     }
+}
+
+struct SideQuestionState: Identifiable {
+    let id = UUID()
+    let question: String
+    var answer: String?
+    var error: String?
+    var isLoading: Bool { answer == nil && error == nil }
 }

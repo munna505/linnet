@@ -34,7 +34,7 @@ struct ToolCard: View {
                     }
                     Text(tool.displayName)
                         .font(Theme.bold(Theme.baseSize - 2))
-                        .foregroundStyle(Color.white.opacity(0.9))
+                        .foregroundStyle(Theme.textStrong.opacity(0.9))
                     Text(tool.summary)
                         .font(Theme.mono(Theme.baseSize - 2))
                         .foregroundStyle(Theme.dim)
@@ -233,7 +233,7 @@ struct PermissionCard: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
                 Image(systemName: "hand.raised.fill").foregroundStyle(Theme.accent2)
-                Text("Allow \(tool.displayName)?").font(Theme.bold(Theme.baseSize)).foregroundStyle(Color.white)
+                Text("Allow \(tool.displayName)?").font(Theme.bold(Theme.baseSize)).foregroundStyle(Theme.textStrong)
                 Text(request.description.isEmpty ? tool.summary : request.description)
                     .font(Theme.font(Theme.baseSize - 2)).foregroundStyle(Theme.dim).lineLimit(1)
             }
@@ -267,7 +267,7 @@ struct PermissionCard: View {
                 Text(title).font(Theme.bold(Theme.baseSize - 2))
                 Text(key).font(Theme.font(Theme.baseSize - 4)).opacity(0.6)
             }
-            .foregroundStyle(filled ? Color.black : color)
+            .foregroundStyle(filled ? Theme.onAccent : color)
             .padding(.horizontal, 14).padding(.vertical, 7)
             .background(Capsule().fill(filled ? color : color.opacity(0.1)))
             .overlay(Capsule().stroke(color.opacity(filled ? 0 : 0.4)))

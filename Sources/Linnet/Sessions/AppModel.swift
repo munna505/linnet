@@ -46,8 +46,19 @@ final class AppModel {
         return c
     }
 
+    static func fallbackFolder() -> String {
+        let fm = FileManager.default
+        if let configured = UserDefaults.standard.string(forKey: "defaultFolder"),
+           !configured.isEmpty, fm.fileExists(atPath: configured) {
+            return configured
+        }
+        let personal = NSHomeDirectory() + "/claude"
+        if fm.fileExists(atPath: personal) { return personal }
+        return NSHomeDirectory()
+    }
+
     var lastFolder: String {
-        get { UserDefaults.standard.string(forKey: "lastFolder") ?? NSHomeDirectory() + "/claude" }
+        get { UserDefaults.standard.string(forKey: "lastFolder") ?? Self.fallbackFolder() }
         set { UserDefaults.standard.set(newValue, forKey: "lastFolder") }
     }
 
@@ -59,7 +70,7 @@ final class AppModel {
         let fromSessions = index.sessions.map(\.cwd)
         // Interleave by recency: a project's last session time vs. when it was opened is unknown,
         // so explicitly opened folders lead, then session folders in modified order.
-        for p in openedProjects + fromSessions where !seen.contains(p) && pathExists(p) {
+        for p in openedProjects + fromSessions where !seen.contains(p) && !hiddenProjects.contains(p) && pathExists(p) {
             seen.insert(p); out.append(p)
         }
         return out
@@ -75,12 +86,27 @@ final class AppModel {
         lastFolder = folder
     }
 
+    /// Projects removed from the switcher. Nothing on disk is touched; explicitly opening the
+    /// folder again (folder picker, Open Recent, Dock, drag-and-drop) brings it back.
+    var hiddenProjects: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "hiddenProjects") ?? [])
+
+    func hideProject(_ folder: String) {
+        hiddenProjects.insert(folder)
+        UserDefaults.standard.set(Array(hiddenProjects), forKey: "hiddenProjects")
+    }
+
+    func unhideProject(_ folder: String) {
+        guard hiddenProjects.remove(folder) != nil else { return }
+        UserDefaults.standard.set(Array(hiddenProjects), forKey: "hiddenProjects")
+    }
+
     func clearRecent() {
         openedProjects = []
         UserDefaults.standard.removeObject(forKey: "recentProjects")
     }
 
     func openProject(_ folder: String) {
+        unhideProject(folder)
         noteOpened(folder)
         openWindow?(folder)
     }
@@ -160,6 +186,8 @@ final class AppModel {
     }
 
     private func ensureTitle(_ s: LiveSession) {
+        let autoTitle = UserDefaults.standard.object(forKey: "autoTitleSessions") as? Bool ?? true
+        guard autoTitle else { return }
         let sid = s.id
         guard aiTitles[sid] == nil, !titling.contains(sid),
               index.sessions.first(where: { $0.id == sid })?.hasCustomTitle != true else { return }
@@ -238,7 +266,8 @@ final class AppModel {
         s.onTurnFinished = { [weak self] session in
             guard let self else { return }
             self.ensureTitle(session)
-            if session.queued.isEmpty, (!NSApp.isActive || self.activeWindow?.selectedID != session.id) {
+            let notify = UserDefaults.standard.object(forKey: "notifyOnFinish") as? Bool ?? true
+            if notify, session.queued.isEmpty, (!NSApp.isActive || self.activeWindow?.selectedID != session.id) {
                 NSApp.requestUserAttention(.informationalRequest)
                 Notifier.post(title: "Claude finished", body: session.title)
             }
@@ -279,7 +308,9 @@ final class WindowModel {
     }
 
     func pickFolderAndSwitch() {
-        if let path = app.pickFolder() { switchProject(path) }
+        guard let path = app.pickFolder() else { return }
+        app.unhideProject(path)
+        switchProject(path)
     }
 
     func newSession(in folder: String? = nil) {

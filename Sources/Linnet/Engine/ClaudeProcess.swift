@@ -103,8 +103,9 @@ final class ClaudeProcess {
                     "--output-format", "stream-json",
                     "--verbose",
                     "--include-partial-messages",
-                    "--permission-prompt-tool", "stdio",
-                    "--chrome"]
+                    "--permission-prompt-tool", "stdio"]
+        let chromeEnabled = UserDefaults.standard.object(forKey: "enableChrome") as? Bool ?? true
+        if chromeEnabled { args.append("--chrome") }
         if o.resume { args += ["--resume", o.sessionID] } else { args += ["--session-id", o.sessionID] }
         if let m = o.model { args += ["--model", m] }
         if let e = o.effort { args += ["--effort", e] }

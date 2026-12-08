@@ -3,16 +3,11 @@
 set -e
 cd "$(dirname "$0")/.."
 swift build -c release
-APP=build/Claude\ Native.app
+APP=build/Linnet.app
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp .build/release/Linnet "$APP/Contents/MacOS/Linnet"
 if [ ! -f Resources/AppIcon.icns ]; then
-  T=$(mktemp -d); swift scripts/make-icon.swift "$T/icon.png"
-  mkdir "$T/AppIcon.iconset"
-  for s in 16 32 128 256 512; do
-    sips -z $s $s "$T/icon.png" --out "$T/AppIcon.iconset/icon_${s}x${s}.png" >/dev/null
-    sips -z $((s*2)) $((s*2)) "$T/icon.png" --out "$T/AppIcon.iconset/icon_${s}x${s}@2x.png" >/dev/null
-  done
+  T=$(mktemp -d); swift scripts/make-icon.swift "$T/AppIcon.iconset"
   iconutil -c icns "$T/AppIcon.iconset" -o Resources/AppIcon.icns
 fi
 cp Resources/AppIcon.icns "$APP/Contents/Resources/"
@@ -32,6 +27,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>ATSApplicationFontsPath</key><string>Fonts</string>
+  <key>NSMicrophoneUsageDescription</key><string>Linnet uses the microphone for voice dictation in the chat box.</string>
+  <key>NSSpeechRecognitionUsageDescription</key><string>Linnet converts your speech to text in the chat box.</string>
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>CFBundleDocumentTypes</key><array><dict>
     <key>CFBundleTypeName</key><string>Folder</string>

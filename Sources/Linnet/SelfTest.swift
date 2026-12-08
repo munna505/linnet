@@ -6,6 +6,23 @@ import AppKit
 enum SelfTest {
     static func runIfRequested() {
         let args = CommandLine.arguments
+        if args.contains("--probetest") {
+            let t0 = CFAbsoluteTimeGetCurrent()
+            var done = false
+            AuthManager.shared.check(reprobeSettings: true)
+            ResolvedSettings.shared.probe { done = true }
+            let deadline = Date().addingTimeInterval(12)
+            while !done && Date() < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            }
+            let ms = Int((CFAbsoluteTimeGetCurrent() - t0) * 1000)
+            let u = UsageStore.shared
+            print("PROBETEST \(ms)ms auth=\(AuthManager.shared.state) models=\(ResolvedSettings.shared.models.count) defaultModel=\(ResolvedSettings.shared.model ?? "nil") 5h=\(u.fiveHour?.utilization ?? -1) 7d=\(u.sevenDay?.utilization ?? -1) fable=\(u.fable?.label ?? "none")")
+            for m in ResolvedSettings.shared.models {
+                print("  MODEL \(m.id) -> \(m.label) (resolved: \(m.resolvedModel))")
+            }
+            exit(done ? 0 : 1)
+        }
         if let i = args.firstIndex(of: "--sendlatency"), i + 1 < args.count {
             // Time from appending a user message to the transcript finishing layout + draw.
             let url = URL(fileURLWithPath: args[i + 1])
@@ -159,6 +176,103 @@ enum SelfTest {
                 check("t\(turn) text committed")
                 s.isRunning = false
                 check("t\(turn) result")
+            }
+            print(failures == 0 ? "PASS" : "FAILURES \(failures)")
+            exit(failures == 0 ? 0 : 1)
+        }
+        if let i = args.firstIndex(of: "--streamjitter"), i + 1 < args.count {
+            // Streams a reply while the viewport is (a) pinned, (b) scrolled up a little, (c) scrolled up a
+            // lot, and records the scroll offset and the live row's on-screen position each tick. Any
+            // direction reversal in the offset (or in the live row's screen y while not pinned) is jitter.
+            let url = URL(fileURLWithPath: args[i + 1])
+            let s = LiveSession(id: "streamjitter", cwd: NSHomeDirectory(), title: "t", existsOnDisk: true)
+            s.historyLoaded = true
+            s.items = TranscriptLoader.load(url: url).items
+            let host = NSHostingView(rootView: TranscriptView(session: s))
+            let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+            win.contentView = host
+            win.orderFront(nil)
+            func pump(_ t: Double = 0.03) { RunLoop.main.run(until: Date().addingTimeInterval(t)); host.layoutSubtreeIfNeeded(); host.display() }
+            func findSV(_ v: NSView) -> NSScrollView? {
+                if let sv = v as? NSScrollView { return sv }
+                for c in v.subviews { if let r = findSV(c) { return r } }
+                return nil
+            }
+            pump(0.5)
+            guard let sv = findSV(host), let tv = sv.documentView as? NSTableView else { print("NO SCROLLVIEW"); exit(1) }
+            var failures = 0
+            for (label, scrollUp) in [("pinned", 0.0), ("up-30", 30.0), ("up-150", 150.0), ("up-400", 400.0)] {
+                s.items.append(ChatItem(id: UUID().uuidString, kind: .user(text: "go \(label)", images: [])))
+                s.isRunning = true; s.turnStarted = Date()
+                pump(0.2)
+                for k in 0..<6 { s.liveText += "Warmup \(k) of a streaming reply with some words. "; pump() }
+                if scrollUp > 0 {
+                    let y = sv.contentView.bounds.origin.y - scrollUp
+                    sv.contentView.scroll(to: NSPoint(x: 0, y: y))
+                    sv.reflectScrolledClipView(sv.contentView)
+                    pump(0.1)
+                }
+                var ys: [Int] = [], liveYs: [Int] = [], textYs: [Int] = [], hostInfo: [String] = []
+                for k in 0..<60 {
+                    s.liveText += "Word \(k) of a streaming reply with **markdown** and more text. "
+                    if k % 9 == 8 { s.liveText += "\n\n" }
+                    for _ in 0..<3 {
+                        if ProcessInfo.processInfo.environment["NATURAL"] != nil {
+                            for _ in 0..<4 { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.003)) }
+                        } else { pump(0.01) }
+                        if let lc = tv.view(atColumn: 0, row: tv.numberOfRows - 1, makeIfNecessary: false) {
+                            func firstText(_ v: NSView) -> NSView? {
+                                if v is NSTextView { return v }
+                                for c in v.subviews { if let r = firstText(c) { return r } }
+                                return nil
+                            }
+                            if let t = firstText(lc) {
+                                let p = t.convert(NSPoint.zero, to: sv.contentView)
+                                textYs.append(Int((p.y - sv.contentView.bounds.origin.y).rounded()))
+                                if textYs.count < 40 { hostInfo.append("\(Int(lc.frame.height))/\(Int(lc.subviews.first?.frame.height ?? -1))/\(Int(lc.subviews.first?.frame.minY ?? -1))") }
+                            }
+                        }
+                        ys.append(Int(sv.contentView.bounds.origin.y.rounded()))
+                        let liveRow = tv.numberOfRows - 1
+                        let r = tv.rect(ofRow: liveRow)
+                        liveYs.append(Int((r.minY - sv.contentView.bounds.origin.y).rounded()))
+                    }
+                }
+                func reversals(_ a: [Int]) -> Int {
+                    var n = 0, lastDir = 0
+                    for j in 1..<a.count {
+                        let d = a[j] - a[j - 1]
+                        guard d != 0 else { continue }
+                        let dir = d > 0 ? 1 : -1
+                        if lastDir != 0 && dir != lastDir { n += 1 }
+                        lastDir = dir
+                    }
+                    return n
+                }
+                let rv = reversals(ys), lrv = scrollUp > 0 ? reversals(liveYs) : 0
+                let moved = scrollUp > 0 ? Set(liveYs).count - 1 : 0
+                let trv = scrollUp > 0 ? reversals(textYs) : 0
+                print("  textScreenY reversals", trv, "distinct", Set(textYs).count, Array(textYs.prefix(30)))
+                print("  cellH/hostH/hostMinY", hostInfo.prefix(30).joined(separator: " "))
+                let ok = rv == 0 && lrv == 0 && trv == 0 && moved == 0
+                if !ok { failures += 1 }
+                print(ok ? "OK  " : "FAIL", label, "offsetReversals", rv, "liveRowScreenYReversals", lrv, "liveRowMoves", moved,
+                      "offsets", Array(ys.prefix(12)), "…", Array(ys.suffix(6)))
+                if scrollUp > 0 {
+                    // Scrolling back down to the bottom must resume following the stream.
+                    let bottomY = tv.bounds.height + sv.contentInsets.bottom - sv.contentView.bounds.height
+                    sv.contentView.scroll(to: NSPoint(x: 0, y: bottomY))
+                    sv.reflectScrolledClipView(sv.contentView)
+                    pump(0.1)
+                    for k in 0..<12 { s.liveText += "Tail \(k) more streaming words to grow the row. "; pump() }
+                    let gap = tv.bounds.height - sv.contentView.bounds.maxY
+                    let follows = abs(gap) < 30
+                    if !follows { failures += 1 }
+                    print(follows ? "OK  " : "FAIL", label, "resumes following after scrolling back down, gap", Int(gap))
+                }
+                s.items.append(ChatItem(id: UUID().uuidString, kind: .text(s.liveText)))
+                s.liveText = ""; s.isRunning = false
+                pump(0.3)
             }
             print(failures == 0 ? "PASS" : "FAILURES \(failures)")
             exit(failures == 0 ? 0 : 1)

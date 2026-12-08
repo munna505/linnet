@@ -6,32 +6,47 @@ import UniformTypeIdentifiers
 struct LinnetApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @State private var app = AppModel()
+    @Bindable private var theme = ThemeSettings.shared
 
-    init() { SelfTest.runIfRequested(); ResolvedSettings.shared.probe() /* also warms the CLI lookup */ }
+    init() {
+        SelfTest.runIfRequested()
+        ThemeSettings.shared.applyAppearance()
+        AuthManager.shared.check(reprobeSettings: true)
+    }
 
     var body: some Scene {
         // One window per project folder (nil = all projects). Opening a folder that already
         // has a window brings that window to the front instead of making a second one.
         WindowGroup("Claude", id: "main", for: String.self) { $project in
             ProjectWindow(app: app, project: project)
-                .onAppear { delegate.app = app }
-                .preferredColorScheme(.dark)
+                .onAppear {
+                    delegate.app = app
+                    ThemeSettings.shared.applyAppearance()
+                }
+                .preferredColorScheme(theme.appearance.colorScheme)
                 .frame(minWidth: 820, minHeight: 520)
         }
         .windowStyle(.hiddenTitleBar)
-        .commands { AppCommands(app: app, bump: bump) }
+        .commands { AppCommands(app: app, bump: bump, resetSize: resetSize) }
+
+        Settings {
+            SettingsView()
+        }
     }
 
     private func bump(_ d: Double) {
-        let v = min(24, max(11, ThemeSettings.shared.baseSize + d))
-        UserDefaults.standard.set(v, forKey: "fontSize")
-        ThemeSettings.shared.baseSize = v
+        ThemeSettings.shared.baseSize += d
+    }
+
+    private func resetSize() {
+        ThemeSettings.shared.baseSize = ThemeSettings.defaultSize
     }
 }
 
 struct AppCommands: Commands {
     let app: AppModel
     let bump: (Double) -> Void
+    let resetSize: () -> Void
     private var win: WindowModel? { app.activeWindow }
 
     var body: some Commands {
@@ -67,8 +82,23 @@ struct AppCommands: Commands {
         }
         CommandGroup(after: .toolbar) {
             Button("Toggle Sidebar") { win?.sidebarVisible.toggle() }.keyboardShortcut("s", modifiers: [.command, .option])
+            Divider()
+            Menu("Appearance") {
+                ForEach(AppAppearance.allCases) { mode in
+                    Button {
+                        ThemeSettings.shared.appearance = mode
+                    } label: {
+                        if ThemeSettings.shared.appearance == mode {
+                            Label(mode.label, systemImage: "checkmark")
+                        } else {
+                            Text(mode.label)
+                        }
+                    }
+                }
+            }
             Button("Bigger Text") { bump(1) }.keyboardShortcut("+")
             Button("Smaller Text") { bump(-1) }.keyboardShortcut("-")
+            Button("Actual Size") { resetSize() }.keyboardShortcut("0")
         }
     }
 }
@@ -89,9 +119,9 @@ struct ProjectWindow: View {
         .onAppear {
             if model == nil {
                 // Every window is scoped to one folder: a window opened without one (first launch,
-                // New Window) uses the last folder, falling back to ~/claude if it's gone (e.g. SSD unmounted).
+                // New Window) uses the last folder, falling back to default/home if gone.
                 let fm = FileManager.default
-                let folder = project ?? (fm.fileExists(atPath: app.lastFolder) ? app.lastFolder : NSHomeDirectory() + "/claude")
+                let folder = project ?? (fm.fileExists(atPath: app.lastFolder) ? app.lastFolder : AppModel.fallbackFolder())
                 let m = WindowModel(app: app, project: folder)
                 model = m
                 app.registerWindow(m)
@@ -182,6 +212,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct RootView: View {
     let app: AppModel
     @Bindable var win: WindowModel
+    @Bindable private var auth = AuthManager.shared
     @State private var dropping = false
     @State private var titlebarHeight: CGFloat = 38
     @AppStorage("sidebarWidth") private var sidebarWidth: Double = 300
@@ -190,20 +221,28 @@ struct RootView: View {
         // VS Code-style: one full-width title bar, then sidebar | divider | chat below it.
         // Content lays out below the titlebar safe area; the bar is drawn *over* the full width on top,
         // so nothing underneath (backgrounds that extend into safe areas, the divider) can show through.
-        HStack(spacing: 0) {
-            if win.sidebarVisible {
-                Sidebar(win: win)
-                    .frame(width: sidebarWidth)
-                    .transition(.move(edge: .leading))
-                SidebarDivider(width: $sidebarWidth)
+        ZStack {
+            if auth.state == .needsLogin || auth.state == .cliMissing {
+                AuthGateView(auth: auth)
+                    .transition(.opacity)
+            } else {
+                HStack(spacing: 0) {
+                    if win.sidebarVisible {
+                        Sidebar(win: win)
+                            .frame(width: sidebarWidth)
+                            .transition(.move(edge: .leading))
+                        SidebarDivider(width: $sidebarWidth)
+                    }
+                    detail
+                }
             }
-            detail
         }
         .overlay(alignment: .top) {
             TitleBar(win: win, height: titlebarHeight)
                 .ignoresSafeArea(.container, edges: .top)
         }
         .animation(.easeOut(duration: 0.2), value: win.sidebarVisible)
+        .animation(.easeOut(duration: 0.18), value: auth.state)
         .background(WindowChrome(titlebarHeight: $titlebarHeight))
         .onAppear {
             if ProcessInfo.processInfo.environment["CN_SNAPSHOT_LIGHTBOX"] != nil {
@@ -226,9 +265,9 @@ struct RootView: View {
             ZStack {
                 Theme.bg
                 if let s = win.selected {
+                    // No .id(s.id) here: the header, background and composer are chrome that should
+                    // stay put when switching sessions. Only the transcript is rebuilt (see SessionView).
                     SessionView(session: s, composer: win.composer(for: s.id))
-                        .id(s.id)
-                        .transition(.opacity)
                 } else {
                     Welcome(win: win)
                 }
@@ -250,7 +289,6 @@ struct RootView: View {
                 }
             }
             .animation(.easeOut(duration: 0.15), value: dropping)
-            .animation(.easeOut(duration: 0.18), value: win.selectedID)
             .onDrop(of: [.fileURL, .image], isTargeted: $dropping) { providers in
                 handleDrop(providers); return true
             }
@@ -328,7 +366,7 @@ struct Header: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(session.title)
                     .font(Theme.bold(Theme.baseSize - 1))
-                    .foregroundStyle(Color.white)
+                    .foregroundStyle(Theme.textStrong)
                     .lineLimit(1)
                 Text(session.cwd.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
                     .font(Theme.font(Theme.baseSize - 4))
@@ -337,12 +375,6 @@ struct Header: View {
                     .truncationMode(.head)
             }
             Spacer()
-            if session.costUSD > 0 {
-                Text(String(format: "$%.2f", session.costUSD))
-                    .font(Theme.font(Theme.baseSize - 4))
-                    .foregroundStyle(Theme.faint)
-                    .help("API-equivalent cost of this session (you're on a subscription)")
-            }
             Button { NSWorkspace.shared.open(URL(fileURLWithPath: session.cwd)) } label: {
                 Image(systemName: "folder").font(.system(size: 12)).foregroundStyle(Theme.dim).padding(6).hoverHighlight(radius: 6)
             }
@@ -358,14 +390,14 @@ struct Welcome: View {
     let win: WindowModel
     var body: some View {
         VStack(spacing: 18) {
-            BloomSpinner(size: 56)
-            Text(win.title).font(Theme.bold(28)).foregroundStyle(Color.white)
+            LinnetSpinner(size: 56)
+            Text(win.title).font(Theme.bold(28)).foregroundStyle(Theme.textStrong)
             Text("Pick a session on the left, or start a new one.")
                 .font(Theme.font(Theme.baseSize)).foregroundStyle(Theme.dim)
             HStack(spacing: 12) {
                 Button { win.newSession() } label: {
                     Text("New session  ⌘N").font(Theme.bold(Theme.baseSize - 1))
-                        .foregroundStyle(Color.black)
+                        .foregroundStyle(Theme.onAccent)
                         .padding(.horizontal, 18).padding(.vertical, 10)
                         .background(Capsule().fill(LinearGradient(colors: [Theme.accent, Theme.accent2], startPoint: .leading, endPoint: .trailing)))
                 }
@@ -447,6 +479,7 @@ final class ChromeHookView: NSView {
 struct TitleBar: View {
     @Bindable var win: WindowModel
     let height: CGFloat
+    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         ZStack {
@@ -469,6 +502,19 @@ struct TitleBar: View {
                 .buttonStyle(.plain)
                 .help("Toggle sidebar (⌥⌘S)")
                 Spacer()
+                Button {
+                    NSApp.activate(ignoringOtherApps: true)
+                    openSettings()
+                } label: {
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Theme.dim)
+                        .padding(5)
+                        .hoverHighlight(radius: 5)
+                }
+                .buttonStyle(.plain)
+                .help("Settings (⌘,)")
+                .padding(.trailing, 10)
             }
         }
         .frame(maxWidth: .infinity)
