@@ -4,6 +4,33 @@ A small native SwiftUI Mac app for Claude Code. It drives your installed `claude
 
 > Linnet is an independent, unofficial project. It is not affiliated with, endorsed by, or sponsored by Anthropic. "Claude" and "Claude Code" are trademarks of Anthropic, PBC.
 
+## Install
+
+**Requirements:** macOS 15 or later (Apple Silicon or Intel) and [Claude Code](https://claude.com/claude-code) installed. If you're not signed in to Claude Code yet, Linnet walks you through it.
+
+1. Download the latest `Linnet-x.y.z.dmg` from [Releases](https://github.com/munna505/linnet/releases/latest).
+2. Open the DMG and drag **Linnet** into **Applications**.
+3. Open Linnet. The first time, macOS blocks it because the app isn't notarized by Apple (see below).
+
+### Opening it the first time
+
+Linnet is free and open source, and it isn't signed with a paid Apple Developer ID. macOS therefore shows *"Apple could not verify 'Linnet' is free of malware…"* the first time you open it. To allow it, do this once:
+
+1. Click **Done** on that message. Don't click Move to Trash.
+2. Open **System Settings → Privacy & Security**.
+3. Scroll down to **Security**. Next to *"Linnet was blocked to protect your Mac"*, click **Open Anyway**.
+4. Enter your Mac password, then click **Open Anyway** again.
+
+After that, Linnet opens normally.
+
+**Or use Terminal** instead of steps 1–4:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/Linnet.app
+```
+
+You can always check the source in this repo or build it yourself (below).
+
 ## Build & run
 
 ```sh
