@@ -229,8 +229,16 @@ struct PermissionCard: View {
     let session: LiveSession
 
     var body: some View {
+        if request.isQuestion {
+            QuestionCard(request: request, draft: request.draft, session: session)
+        } else {
+            approvalCard
+        }
+    }
+
+    private var approvalCard: some View {
         let tool = ToolCall(id: request.id, name: request.toolName, input: request.input, parentID: nil)
-        VStack(alignment: .leading, spacing: 12) {
+        return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
                 Image(systemName: "hand.raised.fill").foregroundStyle(Theme.accent2)
                 Text("Allow \(tool.displayName)?").font(Theme.bold(Theme.baseSize)).foregroundStyle(Theme.textStrong)
@@ -274,5 +282,118 @@ struct PermissionCard: View {
             .overlay(Capsule().stroke(color.opacity(filled ? 0 : 0.4)))
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// AskUserQuestion: lets the user pick an answer per question and sends the picks back to the CLI.
+struct QuestionCard: View {
+    let request: PermissionRequest
+    @Bindable var draft: QuestionDraft
+    let session: LiveSession
+
+    private var answers: [String: String]? { draft.answers(for: request.questions) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                Image(systemName: "questionmark.bubble.fill").foregroundStyle(Theme.accent2)
+                Text(request.questions.count == 1 ? "Claude has a question" : "Claude has \(request.questions.count) questions")
+                    .font(Theme.bold(Theme.baseSize)).foregroundStyle(Theme.textStrong)
+            }
+            ForEach(request.questions) { q in questionView(q) }
+            HStack(spacing: 10) {
+                Button(action: submit) {
+                    HStack(spacing: 6) {
+                        Text("Submit").font(Theme.bold(Theme.baseSize - 2))
+                        Text("↩").font(Theme.font(Theme.baseSize - 4)).opacity(0.6)
+                    }
+                    .foregroundStyle(Theme.onAccent)
+                    .padding(.horizontal, 14).padding(.vertical, 7)
+                    .background(Capsule().fill(Theme.accent))
+                    .opacity(answers == nil ? 0.4 : 1)
+                }
+                .buttonStyle(.plain)
+                .disabled(answers == nil)
+                .keyboardShortcut(.return, modifiers: [])
+                Button { session.answerPermission(allow: false) } label: {
+                    HStack(spacing: 6) {
+                        Text("Skip").font(Theme.bold(Theme.baseSize - 2))
+                        Text("⌘⌫").font(Theme.font(Theme.baseSize - 4)).opacity(0.6)
+                    }
+                    .foregroundStyle(Theme.dim)
+                    .padding(.horizontal, 14).padding(.vertical, 7)
+                    .background(Capsule().fill(Theme.surface2.opacity(0.6)))
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut(.delete, modifiers: .command)
+                if request.questions.contains(where: \.multiSelect) {
+                    Text("Pick one or more").font(Theme.font(Theme.baseSize - 3)).foregroundStyle(Theme.faint)
+                }
+            }
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Theme.surface))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.accent2.opacity(0.45), lineWidth: 1.2))
+        .shadow(color: Theme.accent2.opacity(0.12), radius: 14)
+    }
+
+    private func questionView(_ q: AskQuestion) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                if !q.header.isEmpty {
+                    Text(q.header).font(Theme.font(Theme.baseSize - 4)).foregroundStyle(Theme.dim)
+                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .background(Capsule().fill(Theme.surface2))
+                }
+                Text(q.question).font(Theme.bold(Theme.baseSize - 1)).foregroundStyle(Theme.text)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(q.options) { o in optionRow(o, in: q) }
+                HStack(spacing: 10) {
+                    Image(systemName: "pencil").foregroundStyle(Theme.faint).frame(width: 18)
+                    TextField("Other…", text: Binding(
+                        get: { draft.other[q.question] ?? "" },
+                        set: { v in
+                            draft.other[q.question] = v
+                            if !q.multiSelect, !v.isEmpty { draft.picked[q.question] = [] }
+                        }))
+                        .textFieldStyle(.plain)
+                        .font(Theme.font(Theme.baseSize - 2))
+                        .foregroundStyle(Theme.text)
+                        .onSubmit(submit)
+                }
+                .padding(.horizontal, 10).padding(.vertical, 7)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Theme.well))
+            }
+        }
+    }
+
+    private func optionRow(_ o: AskQuestion.Option, in q: AskQuestion) -> some View {
+        let on = draft.picked[q.question]?.contains(o.label) == true
+        let icon = q.multiSelect ? (on ? "checkmark.square.fill" : "square") : (on ? "largecircle.fill.circle" : "circle")
+        return Button { draft.toggle(o.label, in: q) } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Image(systemName: icon).foregroundStyle(on ? Theme.accent : Theme.faint).frame(width: 18)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(o.label).font(Theme.bold(Theme.baseSize - 2)).foregroundStyle(on ? Theme.textStrong : Theme.text)
+                    if !o.description.isEmpty {
+                        Text(o.description).font(Theme.font(Theme.baseSize - 3)).foregroundStyle(Theme.dim)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 7)
+            .background(RoundedRectangle(cornerRadius: 8).fill(on ? Theme.accent.opacity(0.12) : Theme.well))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(on ? Theme.accent.opacity(0.5) : .clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func submit() {
+        guard let a = answers else { return }
+        session.answerQuestions(a)
     }
 }

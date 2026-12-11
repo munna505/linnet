@@ -338,6 +338,16 @@ final class LiveSession: Identifiable {
         pendingPermission = nil
     }
 
+    /// Answers an AskUserQuestion request. The CLI reads the picks from `updatedInput.answers`,
+    /// keyed by question text; a plain allow comes back to Claude as "no answer".
+    func answerQuestions(_ answers: [String: String]) {
+        guard let perm = pendingPermission, perm.isQuestion, let p = process else { return }
+        var input = perm.input
+        input["answers"] = answers
+        p.respond(requestID: perm.id, response: ["behavior": "allow", "updatedInput": input])
+        pendingPermission = nil
+    }
+
     func shutdown() {
         process?.terminate()
         process = nil

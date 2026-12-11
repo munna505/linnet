@@ -118,9 +118,19 @@ struct Composer: View {
                         .onKeyPress(.return, phases: .down) { press in
                             if press.modifiers.contains(.shift) || press.modifiers.contains(.option) { return .ignored }
                             if !slashMatches.isEmpty { pick(slashMatches[min(slashIndex, slashMatches.count - 1)]); return .handled }
-                            if session.pendingPermission != nil,
-                               state.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                               state.attachments.isEmpty {
+                            let typed = state.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if let perm = session.pendingPermission, perm.isQuestion {
+                                // Typing a reply answers a single question; otherwise Enter submits the card's picks.
+                                if perm.questions.count == 1, !typed.isEmpty, state.attachments.isEmpty {
+                                    session.answerQuestions([perm.questions[0].question: typed])
+                                    state.history.append(state.text)
+                                    state.text = ""
+                                } else if let a = perm.draft.answers(for: perm.questions) {
+                                    session.answerQuestions(a)
+                                }
+                                return .handled
+                            }
+                            if session.pendingPermission != nil, typed.isEmpty, state.attachments.isEmpty {
                                 session.answerPermission(allow: true)
                                 return .handled
                             }

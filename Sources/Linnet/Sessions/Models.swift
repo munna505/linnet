@@ -147,6 +147,69 @@ struct PermissionRequest: Identifiable {
     let input: JSON
     let description: String
     let suggestions: [Any]
+    /// Set when the tool is AskUserQuestion: the CLI waits for the picked answers, not a plain allow.
+    let questions: [AskQuestion]
+    let draft = QuestionDraft()
+
+    init(id: String, toolName: String, input: JSON, description: String, suggestions: [Any]) {
+        self.id = id
+        self.toolName = toolName
+        self.input = input
+        self.description = description
+        self.suggestions = suggestions
+        self.questions = toolName == "AskUserQuestion" ? AskQuestion.parse(input) : []
+    }
+
+    var isQuestion: Bool { !questions.isEmpty }
+}
+
+struct AskQuestion: Identifiable {
+    struct Option: Identifiable { let label: String; let description: String; var id: String { label } }
+    let question: String
+    let header: String
+    let options: [Option]
+    let multiSelect: Bool
+    var id: String { question }
+
+    static func parse(_ input: JSON) -> [AskQuestion] {
+        (input["questions"] as? [JSON] ?? []).compactMap { q in
+            guard let text = q["question"] as? String else { return nil }
+            let opts = (q["options"] as? [JSON] ?? []).compactMap { o -> Option? in
+                guard let l = o["label"] as? String else { return nil }
+                return Option(label: l, description: o["description"] as? String ?? "")
+            }
+            return AskQuestion(question: text, header: q["header"] as? String ?? "",
+                               options: opts, multiSelect: q["multiSelect"] as? Bool ?? false)
+        }
+    }
+}
+
+/// The user's in-progress picks for an AskUserQuestion card. Lives on the request, so it
+/// survives the transcript re-rendering the card.
+@Observable final class QuestionDraft {
+    var picked: [String: [String]] = [:]   // question -> labels, in pick order
+    var other: [String: String] = [:]      // question -> free text
+
+    func toggle(_ label: String, in q: AskQuestion) {
+        var cur = picked[q.question] ?? []
+        if let i = cur.firstIndex(of: label) { cur.remove(at: i) }
+        else if q.multiSelect { cur.append(label) }
+        else { cur = [label]; other[q.question] = "" }
+        picked[q.question] = cur
+    }
+
+    func answer(for q: AskQuestion) -> String? {
+        let typed = (other[q.question] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        var parts = picked[q.question] ?? []
+        if !typed.isEmpty { parts = q.multiSelect ? parts + [typed] : [typed] }
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
+    }
+
+    func answers(for qs: [AskQuestion]) -> [String: String]? {
+        var out: [String: String] = [:]
+        for q in qs { guard let a = answer(for: q) else { return nil }; out[q.question] = a }
+        return out
+    }
 }
 
 struct RateWindow: Codable, Equatable {
