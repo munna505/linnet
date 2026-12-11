@@ -67,13 +67,26 @@ final class AppModel {
     /// Most recent first: folders opened in this app, then any other project that has sessions.
     var recentProjects: [String] {
         var seen = Set<String>(), out: [String] = []
-        let fromSessions = index.sessions.map(\.cwd)
+        let fromSessions = index.sessions.map(\.cwd).filter { !Self.isThrowawayFolder($0) }
         // Interleave by recency: a project's last session time vs. when it was opened is unknown,
         // so explicitly opened folders lead, then session folders in modified order.
         for p in openedProjects + fromSessions where !seen.contains(p) && !hiddenProjects.contains(p) && pathExists(p) {
             seen.insert(p); out.append(p)
         }
         return out
+    }
+
+    /// Folders other apps create for one-off sessions (the Claude desktop app's per-chat scratch
+    /// workspaces, Claude Code temp scratchpads). Their sessions still exist; they just aren't
+    /// projects worth listing. Opening one explicitly still works.
+    private static let throwawayPrefixes = [
+        NSHomeDirectory() + "/Library/Application Support/Claude/scratch-workspaces/",
+        "/private/tmp/claude-",
+        "/tmp/claude-",
+    ]
+
+    static func isThrowawayFolder(_ path: String) -> Bool {
+        throwawayPrefixes.contains { path.hasPrefix($0) }
     }
 
     func noteOpened(_ folder: String) {
