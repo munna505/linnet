@@ -41,11 +41,13 @@ struct SessionMeta: Identifiable, Hashable, Codable {
 private struct DiskIndexCache: Codable {
     struct Entry: Codable {
         var meta: SessionMeta
+        /// File mtime, for change detection only. `meta.modified` is the last message time.
+        var fileModified: Date
         var fileSize: UInt64
         var indexedOffset: UInt64
         var searchBytes: Data
     }
-    var version: Int = 2
+    var version: Int = 3
     var entries: [String: Entry] = [:]
 }
 
@@ -90,7 +92,7 @@ final class SessionIndex {
                     var initialText: [String: [UInt8]] = [:]
                     for (_, entry) in saved.entries {
                         let url = entry.meta.url
-                        initialCache[url] = (entry.meta.modified, entry.fileSize, entry.meta)
+                        initialCache[url] = (entry.fileModified, entry.fileSize, entry.meta)
                         initialText[entry.meta.id] = Array(entry.searchBytes)
                     }
                     self.cache = initialCache
@@ -144,7 +146,7 @@ final class SessionIndex {
                 let key = url.path
                 livePaths.insert(key)
                 let prev = self.diskEntries[key]
-                if prev?.meta.modified == mod && prev?.fileSize == size { continue }
+                if prev?.fileModified == mod && prev?.fileSize == size { continue }
                 work.append((url, mod, size, meta, prev))
             }
 
@@ -173,7 +175,7 @@ final class SessionIndex {
                         if !baseBytes.isEmpty { baseBytes.append(0x0A) }
                         baseBytes.append(contentsOf: delta)
                     }
-                    let entry = DiskIndexCache.Entry(meta: w.meta, fileSize: w.size, indexedOffset: nextOffset, searchBytes: baseBytes)
+                    let entry = DiskIndexCache.Entry(meta: w.meta, fileModified: w.mod, fileSize: w.size, indexedOffset: nextOffset, searchBytes: baseBytes)
                     resultsLock.lock()
                     updatedEntries.append((w.url.path, entry))
                     updates[w.meta.id] = Array(baseBytes)
@@ -209,7 +211,7 @@ final class SessionIndex {
     private static func loadDiskCache() -> DiskIndexCache? {
         guard let data = try? Data(contentsOf: cacheURL) else { return nil }
         guard let decoded = try? PropertyListDecoder().decode(DiskIndexCache.self, from: data),
-              decoded.version == 2 else { return nil }
+              decoded.version == 3 else { return nil }
         return decoded
     }
 
@@ -306,6 +308,9 @@ final class SessionIndex {
         var title: String?
         var custom = false
         var lastPrompt: String?
+        // The CLI appends bookkeeping lines (session-owner, cost-state, mode...) on resume and exit,
+        // which bumps the file's mtime without any new chat. Last active = last real message.
+        var lastMessage: Date?
         let tailLen: UInt64 = 262144
         let tailStart = size > tailLen ? size - tailLen : 0
         try? h.seek(toOffset: tailStart)
@@ -324,7 +329,10 @@ final class SessionIndex {
             case "custom-title":
                 if let c = o["customTitle"] as? String { title = c; custom = true }
             case "last-prompt": lastPrompt = o["lastPrompt"] as? String ?? lastPrompt
-            case "user", "assistant": hasConversation = true
+            case "user", "assistant":
+                hasConversation = true
+                if let ts = o["timestamp"] as? String, let d = AgentFiles.parseISO(ts),
+                   d > (lastMessage ?? .distantPast) { lastMessage = d }
             default: break
             }
             if cwd == nil, let c = o["cwd"] as? String { cwd = c }
@@ -344,7 +352,7 @@ final class SessionIndex {
         let t = (title ?? firstPrompt ?? lastPrompt ?? "Untitled")
             .replacingOccurrences(of: "\n", with: " ")
         return SessionMeta(id: url.deletingPathExtension().lastPathComponent, url: url, cwd: cwd,
-                           title: String(t.prefix(90)), modified: modified, hasCustomTitle: custom)
+                           title: String(t.prefix(90)), modified: lastMessage ?? modified, hasCustomTitle: custom)
     }
 }
 
