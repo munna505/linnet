@@ -23,6 +23,37 @@ enum SelfTest {
             }
             exit(done ? 0 : 1)
         }
+        if args.contains("--logictest") { logicTest() }
+        if let i = args.firstIndex(of: "--opentime"), i + 1 < args.count {
+            // Time from selecting a session in the sidebar to its transcript being revealed.
+            // Opens each file cold (new LiveSession, history from disk), then again warm (same LiveSession,
+            // fresh TranscriptView, as when switching back to it).
+            let urls = args[(i + 1)...].prefix { !$0.hasPrefix("--") }.map { URL(fileURLWithPath: $0) }
+            let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 800), styleMask: [.titled], backing: .buffered, defer: false)
+            let host = NSHostingView(rootView: AnyView(EmptyView()))
+            win.contentView = host
+            func open(_ s: LiveSession, _ url: URL, label: String) {
+                OpenTiming.start = CFAbsoluteTimeGetCurrent()
+                OpenTiming.revealedAt = nil
+                s.loadHistory(from: url)
+                host.rootView = AnyView(TranscriptView(session: s).id(UUID()))
+                let deadline = Date().addingTimeInterval(10)
+                while OpenTiming.revealedAt == nil && Date() < deadline {
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.001))
+                }
+                let ms = Int(((OpenTiming.revealedAt ?? .nan) - OpenTiming.start) * 1000)
+                print("OPEN \(label) items=\(s.items.count) reveal=\(ms)ms load=\(OpenTiming.loadMs)ms measure=\(OpenTiming.measureMs)ms rows=\(OpenTiming.measuredRows) \(url.lastPathComponent)")
+            }
+            for url in urls {
+                let s = LiveSession(id: url.deletingPathExtension().lastPathComponent, cwd: NSHomeDirectory(), title: "t", existsOnDisk: true)
+                open(s, url, label: "cold")
+                RunLoop.main.run(until: Date().addingTimeInterval(3)) // let the full-history load land
+                for _ in 0..<(ProcessInfo.processInfo.environment["OPEN_REPEAT"].flatMap(Int.init) ?? 1) {
+                    open(s, url, label: "warm")
+                }
+            }
+            exit(0)
+        }
         if let i = args.firstIndex(of: "--sendlatency"), i + 1 < args.count {
             // Time from appending a user message to the transcript finishing layout + draw.
             let url = URL(fileURLWithPath: args[i + 1])
@@ -375,6 +406,106 @@ enum SelfTest {
     }
 }
 
+/// `--logictest`: checks that need no login and no network. A scripted stand-in for the CLI drives the real
+/// process and event code through the cases that are hard to hit by hand.
+private func logicTest() -> Never {
+    var failures = 0
+    func check(_ ok: Bool, _ what: String) { if !ok { failures += 1 }; print(ok ? "OK  " : "FAIL", what) }
+    func wait(_ what: String, _ cond: () -> Bool) {
+        let end = Date().addingTimeInterval(6)
+        while !cond() && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        check(cond(), what)
+    }
+
+    // Markdown
+    check(MDParser.parse("```foo``` is inline\n\nafter") == [.paragraph("```foo``` is inline"), .paragraph("after")], "one-line ``` is not a fence")
+    check(MDParser.parse("````md\n```js\nx\n```\n````\nend") == [.code(lang: "md", body: "```js\nx\n```"), .paragraph("end")], "nested fences")
+    check(MDParser.parse("1. Run:\n   ```sh\n   a\n     b\n   ```\n2. Next")
+          == [.bullet(["1. Run:"], ordered: true), .code(lang: "sh", body: "a\n  b"), .bullet(["2. Next"], ordered: true)], "code block inside a list")
+    check(MDParser.parse("| a | b |\n|---|:-:|\n| x \\| y | |\n| - | -- |") == [.table([["a", "b"], ["x | y", ""], ["-", "--"]])], "table cells")
+    check(MDParser.splitStreaming("a\n\n````\n```\n\nb").settled == "a\n\n", "streaming split keeps an open fence whole")
+    check(ToolCall.formatDisplayName("mcp__claude-in-chrome__read_page") == "read_page", "MCP tool name")
+
+    // Files
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("linnet-logictest-\(UUID().uuidString)")
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    try? "x".write(to: dir.appendingPathComponent("a b.txt"), atomically: true, encoding: .utf8)
+    for l in ["a%20b.txt", "a%20b.txt:12", "a%20b.txt:12:3", "a%20b.txt#L4-L9"] {
+        check(FileLink.resolve(l, cwd: dir.path)?.lastPathComponent == "a b.txt", "file link \(l)")
+    }
+    check(FileLink.resolve("https://x.y/a", cwd: dir.path) == nil && FileLink.resolve("gone.txt", cwd: dir.path) == nil, "other links left alone")
+
+    // Session events
+    let cli = dir.appendingPathComponent("cli")
+    let script = #"""
+    #!/bin/sh
+    n=0
+    while read -r line; do case "$line" in
+    *'"type":"user"'*) n=$((n+1)); case $n in
+      1) cat <<'J'
+    {"type":"system","subtype":"init","model":"m"}
+    {"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Agent","input":{"description":"one","run_in_background":true}},{"type":"tool_use","id":"t2","name":"Agent","input":{"description":"two","run_in_background":true}}]}}
+    {"type":"system","subtype":"task_started","task_type":"local_agent","tool_use_id":"t1","task_id":"a1","description":"one"}
+    {"type":"system","subtype":"task_started","task_type":"local_agent","tool_use_id":"t2","task_id":"a2","description":"two"}
+    {"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hello "}}}
+    {"type":"assistant","parent_tool_use_id":"t1","message":{"content":[{"type":"text","text":"sub"}]}}
+    {"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"world"}}}
+    {"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Write","input":{},"agent_id":"a1"}}
+    {"type":"control_request","request_id":"r2","request":{"subtype":"can_use_tool","tool_name":"Write","input":{},"agent_id":"a2"}}
+    {"type":"control_request","request_id":"r3","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{}}}
+    {"type":"control_cancel_request","request_id":"r3"}
+    J
+         sleep 0.5; echo '{"type":"result","is_error":false,"result":"ok"}' ;;
+      2) echo '{"type":"control_request","request_id":"r4","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{}}}'; sleep 0.3; exit 3 ;;
+      esac ;;
+    *'"request_id":"r2"'*) cat <<'J'
+    {"type":"system","subtype":"task_notification","task_id":"a1","status":"completed"}
+    {"type":"system","subtype":"task_notification","task_id":"a2","status":"completed"}
+    {"type":"system","subtype":"init","model":"m"}
+    {"type":"system","subtype":"status","permissionMode":"acceptEdits"}
+    J
+         sleep 0.5; echo '{"type":"result","is_error":false,"result":"done"}' ;;
+    esac; done
+    """#
+    try? script.write(to: cli, atomically: true, encoding: .utf8)
+    try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: cli.path)
+    let savedCLI = UserDefaults.standard.string(forKey: "claudeBinary")   // resolving the script overwrites it
+    UserDefaults.standard.setVolatileDomain(["claudeBinary": cli.path], forName: UserDefaults.argumentDomain)
+    CLILocator.invalidate()
+
+    let s = LiveSession(id: "logictest", cwd: dir.path, title: "t", existsOnDisk: false)
+    s.permissionMode = .manual
+    check(s.send(text: "go", attachments: []), "message accepted")
+    wait("a subagent's message doesn't wipe the streaming reply") { s.liveText == "Hello world" }
+    wait("both parallel requests kept, withdrawn one removed") { s.pendingPermissions.map(\.id) == ["r1", "r2"] }
+    wait("turn ends") { !s.isRunning }
+    check(s.pendingPermissions.count == 2, "background agents' requests survive the end of the turn")
+    check(s.pendingPermission.flatMap(s.agentName) == "one", "card names the agent")
+    s.answerPermission(allow: true)
+    check(s.pendingPermission?.id == "r2", "next request shown after answering")
+    s.answerPermission(allow: true)
+    wait("turn the CLI starts itself shows as running") { s.isRunning }
+    wait("mode change from the CLI is picked up") { s.permissionMode == .acceptEdits }
+    s.send(text: "again", attachments: [])
+    check(s.queued.count == 1, "follow-up queues during that turn")
+    wait("request pending before the CLI dies") { s.pendingPermission?.id == "r4" }
+    wait("crash clears the request and the running state") { s.pendingPermissions.isEmpty && !s.isRunning && s.queued.isEmpty }
+
+    let gone = LiveSession(id: "gone", cwd: dir.path + "/nope", title: "t", existsOnDisk: false)
+    check(!gone.send(text: "x", attachments: []), "message refused when the folder is missing")
+
+    // Writing to a child that already exited must not kill the app.
+    let p = Process(), pipe = Pipe.childStdin()
+    p.executableURL = URL(fileURLWithPath: "/usr/bin/true"); p.standardInput = pipe
+    try? p.run(); p.waitUntilExit()
+    check((try? pipe.fileHandleForWriting.write(contentsOf: Data(count: 1))) == nil, "write to a dead child throws")
+
+    UserDefaults.standard.set(savedCLI, forKey: "claudeBinary")
+    print(failures == 0 ? "PASS" : "FAILURES \(failures)")
+    try? FileManager.default.removeItem(at: dir)
+    exit(failures == 0 ? 0 : 1)
+}
+
 @Observable
 private final class SwitchHolder {
     var session: LiveSession
@@ -386,4 +517,13 @@ private struct SwitchHost: View {
     var body: some View {
         TranscriptView(session: holder.session).id(holder.session.id)
     }
+}
+
+/// Timestamps for `--opentime`. Written from the transcript code; harmless when the self-test isn't running.
+enum OpenTiming {
+    static var start: CFAbsoluteTime = 0
+    static var revealedAt: CFAbsoluteTime?
+    static var loadMs = 0
+    static var measureMs = 0
+    static var measuredRows = 0
 }

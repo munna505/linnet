@@ -87,6 +87,7 @@ You can always check the source in this repo or build it yourself (below).
 ```sh
 ./scripts/build-app.sh            # builds build/Linnet.app
 ./scripts/build-app.sh --install  # also copies it to /Applications
+./scripts/build-app.sh --dmg      # universal build/Linnet-<version>.dmg for a release
 ```
 
 ## FAQ
@@ -129,6 +130,7 @@ See [`scripts/demo/README.md`](scripts/demo/README.md) for how it works.
 ```sh
 .build/debug/Linnet --selftest <empty-dir>   # real turn: image, permission, Write, model switch
 .build/debug/Linnet --indextest              # session index + history load timing
+.build/debug/Linnet --logictest              # markdown, permissions, agent turns, crashes (no login needed)
 ```
 
 See `PLAN.md` for the protocol notes and design decisions.

@@ -64,6 +64,8 @@ final class SessionIndex {
     @ObservationIgnored private var loadedDiskCache = false
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var scanning = false
+    @ObservationIgnored private var cacheDirty = false
+    @ObservationIgnored private var lastCacheSave = Date.distantPast
     @ObservationIgnored private let scanQueue = DispatchQueue(label: "claude.session.index", qos: .utility)
 
     static var root: URL { Paths.projectsDir }
@@ -192,8 +194,12 @@ final class SessionIndex {
             }
 
             let liveIDs = Set(newCache.values.map(\.2.id))
-            let cacheDirty = !work.isEmpty || !removedPaths.isEmpty
-            if cacheDirty {
+            if !work.isEmpty || !removedPaths.isEmpty { self.cacheDirty = true }
+            // The whole index (many MB) is rewritten each time, and an active chat changes it on every 4s
+            // poll. Anything unsaved at quit is just re-indexed from its last offset.
+            if self.cacheDirty, Date().timeIntervalSince(self.lastCacheSave) > 60 {
+                self.cacheDirty = false
+                self.lastCacheSave = Date()
                 Self.saveDiskCache(DiskIndexCache(entries: self.diskEntries))
             }
 
@@ -367,9 +373,10 @@ enum TranscriptLoader {
         var isPartial: Bool = false
     }
 
-    static func load(url: URL) -> Loaded {
+    /// `upTo` limits the read to the first that many bytes.
+    static func load(url: URL, upTo: UInt64? = nil) -> Loaded {
         guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return Loaded(items: [], model: nil) }
-        return parse(slice: data[...], fileSize: UInt64(data.count), isPartial: false)
+        return parse(slice: data.prefix(upTo.map { Int($0) } ?? data.count), fileSize: UInt64(data.count), isPartial: false)
     }
 
     /// Fast tail-only load for large transcripts (> `tailBytes`); returns `isPartial == true` when truncated.

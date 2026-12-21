@@ -82,7 +82,11 @@ final class LiveSession: Identifiable {
     var liveText = ""
     var liveThinking = ""
     var liveToolName: String?
-    var pendingPermission: PermissionRequest?
+    /// Requests waiting for an answer, oldest first. Parallel subagents can ask at the same moment, and the
+    /// CLI blocks each one until it is answered, so none may be dropped.
+    private(set) var pendingPermissions: [PermissionRequest] = []
+    /// The one shown in the transcript.
+    var pendingPermission: PermissionRequest? { pendingPermissions.first }
     var model: String?
     var effort: String? = {
         let e = UserDefaults.standard.string(forKey: "defaultEffort")
@@ -111,6 +115,8 @@ final class LiveSession: Identifiable {
     var onTurnFinished: ((LiveSession) -> Void)?
 
     @ObservationIgnored private var process: ClaudeProcess?
+    /// Transcript row heights, kept here so reopening this session skips re-measuring.
+    @ObservationIgnored let rowHeights = RowHeightCache()
     @ObservationIgnored private var existsOnDisk: Bool
     @ObservationIgnored private var needsRestart = false
     @ObservationIgnored private var startedWithoutModelOverride = false
@@ -143,7 +149,9 @@ final class LiveSession: Identifiable {
         loadingHistory = true
         let agentDir = AgentFiles.dir(cwd: cwd, sessionID: id)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let tLoad = CFAbsoluteTimeGetCurrent()
             let loaded = TranscriptLoader.loadTail(url: url)
+            OpenTiming.loadMs = Int((CFAbsoluteTimeGetCurrent() - tLoad) * 1000)
             DispatchQueue.main.async {
                 guard let self else { return }
                 let tailCount = loaded.items.count
@@ -160,13 +168,19 @@ final class LiveSession: Identifiable {
                 }
                 if loaded.isPartial {
                     DispatchQueue.global(qos: .utility).async { [weak self] in
-                        let full = TranscriptLoader.load(url: url)
+                        // Stop where the tail load stopped: anything written since is already in `items` live.
+                        let full = TranscriptLoader.load(url: url, upTo: loaded.fileSize)
                         DispatchQueue.main.async {
                             guard let self else { return }
                             let liveSuffix = Array(self.items.dropFirst(tailCount))
                             for it in full.items {
                                 self.seenItemIDs.insert(it.id)
-                                if case .tool(let t) = it.kind, self.toolIndex[t.id] == nil {
+                                if case .tool(let t) = it.kind {
+                                    // These rows replace the tail's, so results must land on the new objects.
+                                    if t.result == nil, let old = self.toolIndex[t.id], old.result != nil {
+                                        t.result = old.result
+                                        t.isError = old.isError
+                                    }
                                     self.toolIndex[t.id] = t
                                 }
                             }
@@ -188,7 +202,9 @@ final class LiveSession: Identifiable {
     // MARK: process
 
     private func ensureProcess() -> ClaudeProcess? {
-        if let p = process, p.isRunning, !needsRestart || isRunning { return p }
+        // Restarting (effort change) would kill background agents, so it waits until they're done.
+        let busy = isRunning || agents.contains { $0.status == .running }
+        if let p = process, p.isRunning, !needsRestart || busy { return p }
         process?.terminate()
         needsRestart = false
         guard FileManager.default.fileExists(atPath: cwd) else {
@@ -200,10 +216,15 @@ final class LiveSession: Identifiable {
             let p = try ClaudeProcess(options: .init(cwd: cwd, sessionID: id, resume: existsOnDisk,
                                                      model: model, effort: effort,
                                                      permissionMode: permissionMode.rawValue))
-            p.onEvent = { [weak self] e in self?.handle(e) }
+            p.onEvent = { [weak self, weak p] e in
+                guard let self, let p, self.process === p else { return }
+                self.handle(e)
+            }
             p.onExit = { [weak self, weak p] code, err in
                 guard let self, let p, self.process === p else { return }
                 self.process = nil
+                self.pendingPermissions = []   // nobody is left to answer
+                self.clearLive()
                 for a in self.agents where a.status == .running { a.finish(.stopped) }
                 if self.isRunning {
                     self.isRunning = false
@@ -227,19 +248,21 @@ final class LiveSession: Identifiable {
         }
     }
 
-    func send(text: String, attachments: [Attachment]) {
+    /// False when the message couldn't be handed to Claude (missing folder or CLI), so the caller can keep it.
+    @discardableResult
+    func send(text: String, attachments: [Attachment]) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty || !attachments.isEmpty else { return }
+        guard !trimmed.isEmpty || !attachments.isEmpty else { return false }
         lastAccessed = Date()
         if let q = Self.btwQuestion(trimmed) {
             askSideQuestion(q)
-            return
+            return true
         }
         if isRunning {
             queued.append(QueuedMessage(text: trimmed, attachments: attachments))
-            return
+            return true
         }
-        sendNow(text: trimmed, attachments: attachments)
+        return sendNow(text: trimmed, attachments: attachments)
     }
 
     /// Returns the question if `text` is a `/btw …` command.
@@ -271,13 +294,13 @@ final class LiveSession: Identifiable {
     }
 
     func sendQueuedNow(id: UUID) {
-        guard !isRunning, let idx = queued.firstIndex(where: { $0.id == id }) else { return }
-        let msg = queued.remove(at: idx)
-        sendNow(text: msg.text, attachments: msg.attachments)
+        guard !isRunning, let msg = queued.first(where: { $0.id == id }) else { return }
+        if sendNow(text: msg.text, attachments: msg.attachments) { removeQueued(id: id) }
     }
 
-    private func sendNow(text trimmed: String, attachments: [Attachment]) {
-        guard let p = ensureProcess() else { return }
+    @discardableResult
+    private func sendNow(text trimmed: String, attachments: [Attachment]) -> Bool {
+        guard let p = ensureProcess() else { return false }
         appendItem(ChatItem(id: UUID().uuidString, kind: .user(text: trimmed, images: attachments.map(\.thumbnail))))
         if title == "New session", !trimmed.isEmpty { title = String(trimmed.prefix(60)) }
         isRunning = true
@@ -296,16 +319,18 @@ final class LiveSession: Identifiable {
                 p.sendUser(content: content)
             }
         }
+        return true
     }
 
     func interrupt() {
         guard isRunning, let p = process else { return }
         wasInterrupted = true
         p.control(["subtype": "interrupt"])
-        if let perm = pendingPermission {
+        // Background agents outlive the interrupted turn, so their requests stay up.
+        for perm in pendingPermissions where !isFromBackgroundAgent(perm) {
             p.respond(requestID: perm.id, response: ["behavior": "deny", "message": "Interrupted by user"])
-            pendingPermission = nil
         }
+        pendingPermissions.removeAll { !isFromBackgroundAgent($0) }
     }
 
     func setModel(_ m: String) {
@@ -335,7 +360,7 @@ final class LiveSession: Identifiable {
         } else {
             p.respond(requestID: perm.id, response: ["behavior": "deny", "message": "The user denied this action."])
         }
-        pendingPermission = nil
+        pendingPermissions.removeAll { $0.id == perm.id }
     }
 
     /// Answers an AskUserQuestion request. The CLI reads the picks from `updatedInput.answers`,
@@ -345,7 +370,22 @@ final class LiveSession: Identifiable {
         var input = perm.input
         input["answers"] = answers
         p.respond(requestID: perm.id, response: ["behavior": "allow", "updatedInput": input])
-        pendingPermission = nil
+        pendingPermissions.removeAll { $0.id == perm.id }
+    }
+
+    private func isFromBackgroundAgent(_ r: PermissionRequest) -> Bool {
+        guard let id = r.agentID else { return false }
+        return agents.last { $0.agentID == id }?.isBackground ?? false
+    }
+
+    /// Description of the subagent asking, for the permission card.
+    func agentName(for r: PermissionRequest) -> String? {
+        r.agentID.flatMap { id in agents.last { $0.agentID == id }?.description }
+    }
+
+    private func clearLive() {
+        flushLive()
+        liveText = ""; liveThinking = ""; liveToolName = nil; liveBlockType = nil
     }
 
     func shutdown() {
@@ -353,6 +393,8 @@ final class LiveSession: Identifiable {
         process = nil
         isRunning = false
         turnStarted = nil
+        pendingPermissions = []
+        clearLive()
     }
 
     // MARK: event reducer
@@ -375,6 +417,17 @@ final class LiveSession: Identifiable {
                 }
                 slashCommands = (e["slash_commands"] as? [String]) ?? slashCommands
                 if !slashCommands.contains("btw") { slashCommands.insert("btw", at: 0) }
+                // `init` opens every turn, including ones the CLI starts itself when a background agent
+                // reports back. Show those as running so follow-ups queue and Stop works.
+                if !isRunning {
+                    isRunning = true
+                    turnStarted = Date()
+                    outputTokensThisTurn = 0
+                    wasInterrupted = false
+                }
+            } else if e["subtype"] as? String == "status" {
+                // The CLI changes mode itself when a plan is approved or "Always allow" switches to accept-edits.
+                if let raw = e["permissionMode"] as? String, let m = PermissionMode(cli: raw) { permissionMode = m }
             } else {
                 handleTaskEvent(e)
             }
@@ -382,8 +435,8 @@ final class LiveSession: Identifiable {
             guard parent == nil, let ev = e["event"] as? JSON else { return }
             handleStream(ev)
         case "assistant":
-            flushLive()
-            liveText = ""; liveThinking = ""; liveToolName = nil; liveBlockType = nil
+            // A background agent's message must not wipe the reply the main thread is still streaming.
+            if parent == nil { clearLive() }
             guard let msg = e["message"] as? JSON, let blocks = msg["content"] as? [JSON] else { return }
             if parent == nil, let usage = msg["usage"] as? JSON { touchCache(usage) }
             for b in blocks { appendBlock(b, parent: parent) }
@@ -405,13 +458,16 @@ final class LiveSession: Identifiable {
         case "control_request":
             guard let req = e["request"] as? JSON, let rid = e["request_id"] as? String else { return }
             if req["subtype"] as? String == "can_use_tool" {
-                pendingPermission = PermissionRequest(
+                pendingPermissions.append(PermissionRequest(
                     id: rid,
                     toolName: req["tool_name"] as? String ?? "tool",
                     input: req["input"] as? JSON ?? [:],
                     description: req["description"] as? String ?? "",
-                    suggestions: req["permission_suggestions"] as? [Any] ?? [])
+                    suggestions: req["permission_suggestions"] as? [Any] ?? [],
+                    agentID: req["agent_id"] as? String))
             }
+        case "control_cancel_request":
+            if let rid = e["request_id"] as? String { pendingPermissions.removeAll { $0.id == rid } }
         case "control_response":
             if let applied = ResolvedSettings.applied(from: e) {
                 appliedModel = applied["model"] as? String
@@ -427,11 +483,10 @@ final class LiveSession: Identifiable {
         case "rate_limit_event":
             if let info = e["rate_limit_info"] as? JSON { UsageStore.shared.update(info) }
         case "result":
-            flushLive()
-            liveText = ""; liveThinking = ""; liveToolName = nil
+            clearLive()
             isRunning = false
             turnStarted = nil
-            pendingPermission = nil
+            pendingPermissions.removeAll { $0.agentID == nil }   // subagents may still be waiting
             if let u = e["usage"] as? JSON { touchCache(u) }
             let resultText = e["result"] as? String ?? ""
             if wasInterrupted || resultText.hasPrefix("[ede_diagnostic]") {
@@ -443,9 +498,8 @@ final class LiveSession: Identifiable {
                 appendItem(ChatItem(id: UUID().uuidString, kind: .notice(msg, isError: true)))
             }
             onTurnFinished?(self)
-            if !wasInterrupted, !queued.isEmpty {
-                let next = queued.removeFirst()
-                sendNow(text: next.text, attachments: next.attachments)
+            if !wasInterrupted, let next = queued.first {
+                if sendNow(text: next.text, attachments: next.attachments) { removeQueued(id: next.id) }
             } else {
                 wasInterrupted = false
             }

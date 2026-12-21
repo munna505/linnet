@@ -21,7 +21,7 @@ struct LinnetApp: App {
         // One window per project folder (nil = all projects). Opening a folder that already
         // has a window brings that window to the front instead of making a second one.
         WindowGroup("Claude", id: "main", for: String.self) { $project in
-            ProjectWindow(app: app, project: project)
+            ProjectWindow(app: app, project: $project)
                 .onAppear {
                     delegate.app = app
                     ThemeSettings.shared.applyAppearance()
@@ -109,7 +109,8 @@ struct AppCommands: Commands {
 /// Owns the per-window model and wires the window into the shared app.
 struct ProjectWindow: View {
     let app: AppModel
-    let project: String?
+    /// The value SwiftUI identifies this window by when deciding whether a folder is already open.
+    @Binding var project: String?
     @State private var model: WindowModel?
     @Environment(\.openWindow) private var openWindow
     @Environment(\.controlActiveState) private var active
@@ -138,12 +139,23 @@ struct ProjectWindow: View {
             Demo.windowAppeared(app: app)
         }
         .onDisappear { if let model { app.unregisterWindow(model) } }
+        // Keep that value on the folder actually shown. Otherwise, after switching folders in place, opening
+        // the original folder again just brought this window forward, showing the other one.
+        .onChange(of: model?.project) { _, now in
+            guard let model, project != now else { return }
+            project = app.isShown(now, besides: model) ? nil : now
+        }
         .onChange(of: active, initial: true) { _, a in if a == .key, let model { app.activeWindow = model } }
     }
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    var app: AppModel? { didSet { flushPending() } }
+    var app: AppModel? {
+        didSet {
+            FileLink.currentFolder = { [weak app] in app?.activeWindow?.selected?.cwd }
+            flushPending()
+        }
+    }
     private var pasteMonitor: Any?
     private var pendingFolders: [String] = []
 
@@ -152,6 +164,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
         // ⌘V with an image on the clipboard attaches it instead of pasting into the text box.
         pasteMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
+            if self?.redirectToComposer(e) == true { return nil }
             guard e.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
                   e.charactersIgnoringModifiers == "v",
                   let composer = self?.app?.activeWindow?.composer else { return e }
@@ -164,6 +177,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return e
         }
+    }
+
+    /// Clicking a message to select text takes focus from the composer. Esc still has to interrupt then, and
+    /// typing or pasting should land in the composer. Returns true when the event was fully handled.
+    private func redirectToComposer(_ e: NSEvent) -> Bool {
+        guard let w = e.window, w === NSApp.mainWindow, Lightbox.shared.image == nil,
+              let session = app?.activeWindow?.selected, let focus = w.firstResponder,
+              focus === w || focus is NSTableView || (focus as? NSTextView)?.isEditable == false else { return false }
+        let mods = e.modifierFlags.intersection([.command, .control, .option])
+        if e.keyCode == 53, mods.isEmpty {
+            guard session.isRunning else { return false }
+            session.interrupt()
+            return true
+        }
+        let typed = mods.isEmpty && e.charactersIgnoringModifiers?.unicodeScalars.first.map {
+            !CharacterSet.whitespacesAndNewlines.contains($0) && !CharacterSet.controlCharacters.contains($0)
+                && !(0xF700...0xF8FF).contains($0.value)   // arrows, function keys
+        } == true
+        let paste = mods == .command && e.charactersIgnoringModifiers == "v"
+        if typed || paste, let input = Self.editor(in: w.contentView) { w.makeFirstResponder(input) }
+        return false   // the event continues to whatever now has focus
+    }
+
+    /// The composer's text view: the only editable multi-line one (text fields use a field editor).
+    private static func editor(in v: NSView?) -> NSTextView? {
+        guard let v else { return nil }
+        if let t = v as? NSTextView, t.isEditable, !t.isFieldEditor { return t }
+        for c in v.subviews { if let t = editor(in: c) { return t } }
+        return nil
     }
 
     /// Right-click on the Dock icon: new window, open folder, recent projects.
@@ -539,7 +581,8 @@ struct SidebarDivider: View {
                 CursorArea(cursor: .resizeLeftRight)
                     .frame(width: 8)
                     .contentShape(Rectangle())
-                    .gesture(DragGesture(minimumDistance: 1)
+                    // Global space: the divider moves with the drag, so local translations feed back and jitter.
+                    .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
                         .onChanged { g in
                             if start == nil { start = width }
                             width = min(420, max(240, (start ?? width) + g.translation.width))

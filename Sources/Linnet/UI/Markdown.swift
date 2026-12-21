@@ -52,14 +52,16 @@ enum MDParser {
         while i < lines.count {
             let line = lines[i]
             let t = line.trimmingCharacters(in: .whitespaces)
-            if t.hasPrefix("```") || t.hasPrefix("~~~") {
+            if let fence = Fence(opening: t) {
                 flushPara()
-                let fence = String(t.prefix(3))
-                let lang = String(t.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+                let lang = String(t.dropFirst(fence.count)).trimmingCharacters(in: .whitespaces)
+                // A fence inside a list item is indented; take the same indent off its body.
+                let indent = line.prefix(while: { $0 == " " }).count
                 var body: [String] = []
                 i += 1
-                while i < lines.count, !lines[i].trimmingCharacters(in: .whitespaces).hasPrefix(fence) {
-                    body.append(lines[i]); i += 1
+                while i < lines.count, !fence.isClosed(by: lines[i].trimmingCharacters(in: .whitespaces)) {
+                    let pad = min(indent, lines[i].prefix(while: { $0 == " " }).count)
+                    body.append(String(lines[i].dropFirst(pad))); i += 1
                 }
                 out.append(.code(lang: lang, body: body.joined(separator: "\n")))
                 i += 1; continue
@@ -77,11 +79,12 @@ enum MDParser {
             if t.hasPrefix("|") {
                 flushPara()
                 var rows: [[String]] = []
+                let first = i
                 while i < lines.count, lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("|") {
-                    let r = lines[i].trimmingCharacters(in: .whitespaces)
-                    let cells = r.trimmingCharacters(in: CharacterSet(charactersIn: "|"))
-                        .components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }
-                    if !cells.allSatisfy({ $0.allSatisfy { "-: ".contains($0) } }) { rows.append(cells) }
+                    let cells = tableCells(lines[i].trimmingCharacters(in: .whitespaces))
+                    // Only the line under the header is a separator; later rows may hold just "-" or "--".
+                    let separator = i - first <= 1 && cells.allSatisfy { $0.contains("-") && $0.allSatisfy { "-: ".contains($0) } }
+                    if !separator, !cells.allSatisfy(\.isEmpty) { rows.append(cells) }
                     i += 1
                 }
                 out.append(.table(rows)); continue
@@ -104,7 +107,7 @@ enum MDParser {
                     if let itemOrdered = isBullet(lt), itemOrdered == ordered {
                         let indent = l.prefix(while: { $0 == " " }).count / 2
                         items.append(String(repeating: "  ", count: indent) + stripBullet(lt))
-                    } else if !lt.isEmpty, l.hasPrefix("  "), !items.isEmpty, isBullet(lt) == nil {
+                    } else if !lt.isEmpty, l.hasPrefix("  "), !items.isEmpty, isBullet(lt) == nil, Fence(opening: lt) == nil {
                         items[items.count - 1] += " " + lt
                     } else { break }
                     i += 1
@@ -115,6 +118,41 @@ enum MDParser {
         }
         flushPara()
         return out
+    }
+
+    /// A ``` or ~~~ code fence. It closes only on a bare run of the same character at least as long, so a
+    /// ```` block can show ``` lines.
+    struct Fence {
+        let char: Character
+        let count: Int
+
+        init?(opening t: some StringProtocol) {
+            guard let c = t.first, c == "`" || c == "~" else { return nil }
+            let n = t.prefix(while: { $0 == c }).count
+            // ```code``` on one line is inline code, not a fence.
+            guard n >= 3, c == "~" || !t.dropFirst(n).contains("`") else { return nil }
+            char = c; count = n
+        }
+
+        func isClosed(by t: some StringProtocol) -> Bool {
+            t.count >= count && t.allSatisfy { $0 == char }
+        }
+    }
+
+    /// Cells of one `| a | b |` line; `\|` is a literal pipe.
+    static func tableCells(_ line: String) -> [String] {
+        var cells: [String] = [], cur = "", escaped = false
+        for ch in line.dropFirst() {
+            if escaped {
+                if ch != "|" { cur.append("\\") }
+                cur.append(ch); escaped = false
+            } else if ch == "\\" { escaped = true }
+            else if ch == "|" { cells.append(cur); cur = "" }
+            else { cur.append(ch) }
+        }
+        if escaped { cur.append("\\") }
+        if !cur.trimmingCharacters(in: .whitespaces).isEmpty { cells.append(cur) }
+        return cells.map { $0.trimmingCharacters(in: .whitespaces) }
     }
 
     /// nil = not a bullet; false = unordered; true = ordered
@@ -162,7 +200,7 @@ enum MDParser {
     /// Splits a streaming markdown string at the last blank line outside of a fenced code block
     /// so settled blocks can be cached while only the trailing block re-parses per delta.
     static func splitStreaming(_ src: String) -> (settled: String, tail: String) {
-        var fence: String?
+        var fence: Fence?
         var lastBoundary: String.Index?
         var idx = src.startIndex
         while idx < src.endIndex {
@@ -170,11 +208,9 @@ enum MDParser {
             let line = src[idx..<lineEnd]
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if let f = fence {
-                if trimmed.hasPrefix(f) { fence = nil }
-            } else if trimmed.hasPrefix("```") {
-                fence = "```"
-            } else if trimmed.hasPrefix("~~~") {
-                fence = "~~~"
+                if f.isClosed(by: trimmed) { fence = nil }
+            } else if let f = Fence(opening: trimmed) {
+                fence = f
             } else if trimmed.isEmpty, lineEnd < src.endIndex {
                 let after = src.index(after: lineEnd)
                 if after < src.endIndex { lastBoundary = after }

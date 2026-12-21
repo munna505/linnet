@@ -116,6 +116,8 @@ struct Composer: View {
                         .frame(minHeight: 24, maxHeight: 220)
                         .fixedSize(horizontal: false, vertical: true)
                         .onKeyPress(.return, phases: .down) { press in
+                            // Return while composing (Bangla, Japanese… input methods) confirms the word.
+                            if (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() == true { return .ignored }
                             if press.modifiers.contains(.shift) || press.modifiers.contains(.option) { return .ignored }
                             if !slashMatches.isEmpty { pick(slashMatches[min(slashIndex, slashMatches.count - 1)]); return .handled }
                             let typed = state.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -243,7 +245,7 @@ struct Composer: View {
         }
         let t = state.text
         guard !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !state.attachments.isEmpty else { return }
-        session.send(text: t, attachments: state.attachments)
+        guard session.send(text: t, attachments: state.attachments) else { return } // keep the draft
         if !t.isEmpty { state.history.append(t) }
         state.text = ""
         state.attachments = []

@@ -1,25 +1,36 @@
 #!/bin/zsh
 # Builds a release Linnet.app into ./build and optionally installs to /Applications.
 #   --install  also copy to /Applications
+#   --dmg      build the release download instead: universal (Apple Silicon + Intel), ad-hoc signed so no
+#              personal signing identity ships, packed as build/Linnet-<version>.dmg. Never installed.
 #   --demo     build "Linnet Demo.app" instead: separate bundle id/settings, made-up data,
 #              bundled replay CLI (see scripts/demo/README.md). Never installed.
 set -e
+VERSION=0.1.1; BUILD=2
 cd "$(dirname "$0")/.."
-DEMO=0; INSTALL=0
+DEMO=0; INSTALL=0; DMG=0
 for a in "$@"; do
   case "$a" in
     --demo) DEMO=1 ;;
     --install) INSTALL=1 ;;
+    --dmg) DMG=1 ;;
   esac
 done
-swift build -c release
+ARCHS=()
+if [ $DMG = 1 ]; then
+  if [ $DEMO = 1 ] || [ $INSTALL = 1 ]; then echo "--dmg can't be combined with --demo or --install" >&2; exit 1; fi
+  ARCHS=(--arch arm64 --arch x86_64)
+fi
+swift build -c release $ARCHS
+BIN=$(swift build -c release $ARCHS --show-bin-path)
 if [ $DEMO = 1 ]; then
   APP="build/Linnet Demo.app"; NAME="Linnet Demo"; BUNDLE_ID="local.linnet.demo"
 else
-  APP=build/Linnet.app; NAME="Linnet"; BUNDLE_ID="local.linnet"
+  APP=build/Linnet.app; [ $DMG = 1 ] && APP=build/dmg/Linnet.app
+  NAME="Linnet"; BUNDLE_ID="local.linnet"
 fi
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp .build/release/Linnet "$APP/Contents/MacOS/Linnet"
+cp "$BIN/Linnet" "$APP/Contents/MacOS/Linnet"
 if [ $DEMO = 1 ]; then
   cp scripts/demo/fake-claude "$APP/Contents/Resources/fake-claude"
   chmod +x "$APP/Contents/Resources/fake-claude"
@@ -40,8 +51,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleExecutable</key><string>Linnet</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.1.0</string>
-  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>$VERSION</string>
+  <key>CFBundleVersion</key><string>$BUILD</string>
   <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>ATSApplicationFontsPath</key><string>Fonts</string>
@@ -58,9 +69,16 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 # Sign with a stable identity so macOS permissions (Screen Recording etc.) survive rebuilds.
 IDENT=$(security find-identity -v -p codesigning | grep -m1 "Apple Development" | awk '{print $2}')
-if [ -n "$IDENT" ]; then codesign --force --sign "$IDENT" "$APP"; else codesign --force --sign - "$APP"; fi
+if [ -n "$IDENT" ] && [ $DMG = 0 ]; then codesign --force --sign "$IDENT" "$APP"; else codesign --force --sign - "$APP"; fi
 if [ $INSTALL = 1 ] && [ $DEMO = 0 ]; then
   rm -rf "/Applications/Linnet.app"; cp -R "$APP" /Applications/
   echo "Installed to /Applications/Linnet.app"
+fi
+if [ $DMG = 1 ]; then
+  ln -sfn /Applications build/dmg/Applications
+  OUT="build/Linnet-$VERSION.dmg"; rm -f "$OUT"
+  hdiutil create -quiet -volname "Linnet $VERSION" -srcfolder build/dmg -format UDZO "$OUT"
+  rm -rf build/dmg
+  APP="$OUT"
 fi
 echo "Built $APP"

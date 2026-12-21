@@ -238,19 +238,35 @@ struct PermissionCard: View {
 
     private var approvalCard: some View {
         let tool = ToolCall(id: request.id, name: request.toolName, input: request.input, parentID: nil)
+        let plan = request.toolName == "ExitPlanMode" ? request.input["plan"] as? String : nil
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
                 Image(systemName: "hand.raised.fill").foregroundStyle(Theme.accent2)
-                Text("Allow \(tool.displayName)?").font(Theme.bold(Theme.baseSize)).foregroundStyle(Theme.textStrong)
-                Text(request.description.isEmpty ? tool.summary : request.description)
-                    .font(Theme.font(Theme.baseSize - 2)).foregroundStyle(Theme.dim).lineLimit(1)
+                Text(plan != nil ? "Approve this plan?" : "Allow \(tool.displayName)?")
+                    .font(Theme.bold(Theme.baseSize)).foregroundStyle(Theme.textStrong)
+                if plan == nil {
+                    Text(request.description.isEmpty ? tool.summary : request.description)
+                        .font(Theme.font(Theme.baseSize - 2)).foregroundStyle(Theme.dim).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                PermissionOrigin(request: request, session: session)
             }
             if request.toolName == "Bash", let c = request.input["command"] as? String {
                 CodeBlock(lang: "bash", code: c, size: Theme.baseSize - 2)
             } else if request.toolName == "Edit", let o = request.input["old_string"] as? String, let n = request.input["new_string"] as? String {
-                DiffView(old: o, new: n)
+                if let p = request.input["file_path"] as? String { pathLabel(p) }
+                // State lives on the request: the row's height is measured on a separate copy of this view.
+                DiffView(old: o, new: n, externalShowAll: request.draft.showFullDiff) { request.draft.showFullDiff = true }
+            } else if let plan {
+                MarkdownView(text: plan, size: Theme.baseSize - 1)
             } else if let p = request.input["file_path"] as? String {
-                Text(p).font(Theme.mono(Theme.baseSize - 2)).foregroundStyle(Theme.text)
+                pathLabel(p)
+                if let c = request.input["content"] as? String, !c.isEmpty {
+                    CodeBlock(lang: (p as NSString).pathExtension, code: Self.preview(c), size: Theme.baseSize - 2)
+                }
+            } else if !request.input.isEmpty,
+                      let d = try? JSONSerialization.data(withJSONObject: request.input, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) {
+                CodeBlock(lang: "input", code: Self.preview(String(decoding: d, as: UTF8.self)), size: Theme.baseSize - 2)
             }
             HStack(spacing: 10) {
                 pill("Allow", key: "↩", color: Theme.green, filled: true) { session.answerPermission(allow: true) }
@@ -270,6 +286,18 @@ struct PermissionCard: View {
         .shadow(color: Theme.accent2.opacity(0.12), radius: 14)
     }
 
+    private func pathLabel(_ p: String) -> some View {
+        Text(p).font(Theme.mono(Theme.baseSize - 2)).foregroundStyle(Theme.text)
+    }
+
+    /// Enough to judge the request without pushing the buttons off screen.
+    private static func preview(_ s: String, lines limit: Int = 25) -> String {
+        let all = s.split(separator: "\n", omittingEmptySubsequences: false)
+        let head = all.prefix(limit).joined(separator: "\n")
+        let cut = head.count > 4000 ? String(head.prefix(4000)) + "…" : head
+        return all.count > limit ? cut + "\n… \(all.count - limit) more lines" : cut
+    }
+
     private func pill(_ title: String, key: String, color: Color, filled: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 6) {
@@ -282,6 +310,20 @@ struct PermissionCard: View {
             .overlay(Capsule().stroke(color.opacity(filled ? 0 : 0.4)))
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// Which subagent is asking, and how many more requests wait behind this one.
+struct PermissionOrigin: View {
+    let request: PermissionRequest
+    let session: LiveSession
+    var body: some View {
+        let more = session.pendingPermissions.count - 1
+        let parts = [session.agentName(for: request).map { "Agent: \($0)" }, more > 0 ? "+\(more) waiting" : nil].compactMap { $0 }
+        if !parts.isEmpty {
+            Text(parts.joined(separator: " · "))
+                .font(Theme.font(Theme.baseSize - 4)).foregroundStyle(Theme.dim).lineLimit(1)
+        }
     }
 }
 
@@ -299,6 +341,8 @@ struct QuestionCard: View {
                 Image(systemName: "questionmark.bubble.fill").foregroundStyle(Theme.accent2)
                 Text(request.questions.count == 1 ? "Claude has a question" : "Claude has \(request.questions.count) questions")
                     .font(Theme.bold(Theme.baseSize)).foregroundStyle(Theme.textStrong)
+                Spacer(minLength: 0)
+                PermissionOrigin(request: request, session: session)
             }
             ForEach(request.questions) { q in questionView(q) }
             HStack(spacing: 10) {

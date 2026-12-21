@@ -71,7 +71,7 @@ final class ResolvedSettings {
                 if let completion { DispatchQueue.main.async { completion() } }
                 return
             }
-            let p = Process(), inp = Pipe(), out = Pipe()
+            let p = Process(), inp = Pipe.childStdin(), out = Pipe()
             p.executableURL = URL(fileURLWithPath: bin)
             p.arguments = ["-p", "--input-format", "stream-json", "--output-format", "stream-json",
                            "--verbose", "--strict-mcp-config", "--disable-slash-commands"]

@@ -29,6 +29,11 @@ final class AppModel {
         }
     }
 
+    /// Whether some other window already shows this folder.
+    func isShown(_ folder: String?, besides win: WindowModel) -> Bool {
+        windows.values.contains { w in w().map { $0 !== win && $0.project == folder } ?? false }
+    }
+
     private func pathExists(_ path: String) -> Bool {
         let now = Date()
         if let c = pathExistsCache[path], now.timeIntervalSince(c.checked) < 60 {

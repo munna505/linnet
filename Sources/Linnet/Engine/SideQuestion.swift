@@ -35,7 +35,7 @@ enum SideQuestion {
         p.arguments = args
         p.environment = cli.environment
         p.currentDirectoryURL = URL(fileURLWithPath: cwd)
-        let stdin = Pipe(), stdout = Pipe(), stderr = Pipe()
+        let stdin = Pipe.childStdin(), stdout = Pipe(), stderr = Pipe()
         p.standardInput = stdin
         p.standardOutput = stdout
         p.standardError = stderr

@@ -3,6 +3,16 @@ import Darwin
 
 typealias JSON = [String: Any]
 
+extension Pipe {
+    /// A pipe for a child's stdin. Writing after the child has exited then throws instead of raising
+    /// SIGPIPE, which would kill the app.
+    static func childStdin() -> Pipe {
+        let p = Pipe()
+        _ = fcntl(p.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+        return p
+    }
+}
+
 /// Tracks all child `Process` instances so quitting terminates them and any descendants cleanly.
 final class ProcessRegistry {
     static let shared = ProcessRegistry()
@@ -78,7 +88,7 @@ final class ClaudeProcess {
     }
 
     private let process = Process()
-    private let stdin = Pipe()
+    private let stdin = Pipe.childStdin()
     private let stdout = Pipe()
     private let stderr = Pipe()
     private var buffer = Data()

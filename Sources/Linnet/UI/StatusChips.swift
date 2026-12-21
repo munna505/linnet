@@ -35,12 +35,16 @@ struct CacheChip: View {
 struct AgentsChip: View {
     let session: LiveSession
     @State private var open = false
+    @State private var room: CGFloat = 560
 
     var body: some View {
         if !session.agents.isEmpty {
             let running = session.agents.filter { $0.status == .running }.count
             let n = session.agents.count
-            Button { open.toggle() } label: {
+            Button {
+                if !open { room = Self.roomAbovePointer() }
+                open.toggle()
+            } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "point.3.connected.trianglepath.dotted").font(.system(size: 12, weight: .medium))
                     StatusDot(status: running > 0 ? .running : .completed, size: 6)
@@ -57,11 +61,20 @@ struct AgentsChip: View {
             .help("Subagents in this session")
             .demoTarget("agentsChip")
             .popover(isPresented: $open, arrowEdge: .top) {
-                AgentMap(session: session)
+                AgentMap(session: session, room: room)
                     .frame(width: 460)
                     .preferredColorScheme(ThemeSettings.shared.appearance.colorScheme)
             }
         }
+    }
+}
+
+extension AgentsChip {
+    /// Height the popover can use above the chip (the pointer is on it when it's clicked), minus the arrow and a margin.
+    static func roomAbovePointer() -> CGFloat {
+        let p = NSEvent.mouseLocation
+        guard let screen = NSScreen.screens.first(where: { NSMouseInRect(p, $0.frame, false) }) else { return 560 }
+        return screen.visibleFrame.maxY - p.y - 40
     }
 }
 
@@ -90,6 +103,9 @@ struct StatusDot: View {
 
 struct AgentMap: View {
     let session: LiveSession
+    /// Height available above the chip. The popover takes one fixed height for both the list and the detail:
+    /// NSPopover keeps its top edge when its content grows, so going list -> detail pushed it off the bottom of the screen.
+    var room: CGFloat = 560
     @State private var selected: AgentTask?
 
     var body: some View {
@@ -101,6 +117,7 @@ struct AgentMap: View {
                 list.transition(.move(edge: .leading).combined(with: .opacity))
             }
         }
+        .frame(height: min(540, max(260, room)), alignment: .top)
         .background(Theme.bg)
         .onAppear {
             if ProcessInfo.processInfo.environment["LINNET_SNAPSHOT_AGENTMAP"] == "detail" { selected = sorted.first }
@@ -133,8 +150,6 @@ struct AgentMap: View {
                 }
                 .padding(8)
             }
-            .frame(maxHeight: 420)
-            .fixedSize(horizontal: false, vertical: true)
         }
         .foregroundStyle(Theme.text)
     }
@@ -180,7 +195,7 @@ enum AgentFormat {
         n >= 1000 ? String(format: "%.1fk tokens", Double(n) / 1000) : "\(n) tokens"
     }
     static func toolName(_ n: String) -> String {
-        n.hasPrefix("mcp__") ? (n.split(separator: "_").last.map(String.init) ?? n) : n
+        ToolCall.formatDisplayName(n)
     }
     static func line(_ a: AgentTask) -> String {
         var parts = [a.agentType]
@@ -274,8 +289,6 @@ struct AgentDetailView: View {
                 }
                 .padding(.horizontal, 16).padding(.bottom, 14)
             }
-            .frame(maxHeight: 460)
-            .fixedSize(horizontal: false, vertical: true)
         }
         .foregroundStyle(Theme.text)
         .task(id: agent.id) {

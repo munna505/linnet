@@ -105,9 +105,13 @@ final class AuthManager {
                 return
             }
 
-            let auth = Self.readAuthStatus(binary: binary, environment: env)
+            var auth = Self.readAuthStatus(binary: binary, environment: env)
+            // An API key exported in .zshrc is only visible in the login-shell environment, which chats use.
+            if auth?.loggedIn == false, fastBin != nil, let full = CLILocator.resolve() {
+                auth = Self.readAuthStatus(binary: full.binary, environment: full.environment) ?? auth
+            }
 
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [auth] in
                 guard self.checkGeneration == gen else { return }
                 self.cliPath = binary
                 self.isChecking = false
@@ -159,7 +163,7 @@ final class AuthManager {
         p.environment = cli.environment
         p.currentDirectoryURL = URL(fileURLWithPath: NSHomeDirectory())
 
-        let inp = Pipe()
+        let inp = Pipe.childStdin()
         let out = Pipe()
         let err = Pipe()
         p.standardInput = inp

@@ -15,6 +15,8 @@ struct Sidebar: View {
     @State private var scrollTrigger = 0
     @FocusState private var pickerFocused: Bool
     @State private var clickMonitor = PickerClickMonitor()
+    /// Advances once a minute so "5 min ago" doesn't go stale while nothing else changes.
+    @State private var now = Date()
 
     private static let relFormatter: RelativeDateTimeFormatter = {
         let f = RelativeDateTimeFormatter()
@@ -227,6 +229,12 @@ struct Sidebar: View {
         }
         // Don't bleed up into the title bar (Color backgrounds extend into safe areas by default).
         .background(Theme.sidebar, ignoresSafeAreaEdges: [])
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(60))
+                now = Date()
+            }
+        }
         .confirmationDialog("Delete this chat permanently?",
                             isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
                             presenting: pendingDelete) { meta in
@@ -454,7 +462,7 @@ struct Sidebar: View {
 
     private func relative(_ d: Date) -> String {
         // A file written a moment ago can carry a timestamp a hair ahead of now, which read "in 0s".
-        Self.relFormatter.localizedString(fromTimeInterval: min(-1, d.timeIntervalSinceNow))
+        Self.relFormatter.localizedString(fromTimeInterval: min(-1, d.timeIntervalSince(max(now, Date()))))
     }
 }
 
@@ -722,11 +730,13 @@ struct AnchorView: NSViewRepresentable {
 struct UsageFooter: View {
     let usage: UsageStore
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            bar("5-hour", usage.fiveHour)
-            bar("Weekly", usage.sevenDay)
-            if let fable = usage.fable {
-                bar(fable.label, RateWindow(utilization: fable.utilization, resetsAt: fable.resetsAt))
+        TimelineView(.periodic(from: .now, by: 30)) { ctx in
+            VStack(alignment: .leading, spacing: 10) {
+                bar("5-hour", usage.fiveHour, now: ctx.date)
+                bar("Weekly", usage.sevenDay, now: ctx.date)
+                if let fable = usage.fable {
+                    bar(fable.label, RateWindow(utilization: fable.utilization, resetsAt: fable.resetsAt), now: ctx.date)
+                }
             }
         }
         .padding(14)
@@ -734,8 +744,11 @@ struct UsageFooter: View {
         .overlay(alignment: .bottom) { Rectangle().fill(Theme.border).frame(height: 1) }
     }
 
-    @ViewBuilder private func bar(_ label: String, _ w: RateWindow?) -> some View {
-        let u = w?.utilization ?? 0
+    @ViewBuilder private func bar(_ label: String, _ saved: RateWindow?, now: Date) -> some View {
+        // Past its reset time the saved number is out of date: the window starts over empty.
+        let expired = saved.map { $0.resetsAt > 0 && $0.resetsAt <= now.timeIntervalSince1970 } ?? false
+        let w = expired ? RateWindow(utilization: 0, resetsAt: 0) : saved
+        let u = min(1, max(0, w?.utilization ?? 0))
         let color = u > 0.85 ? Theme.red : (u > 0.6 ? Theme.accent2 : Theme.green)
         VStack(alignment: .leading, spacing: 5) {
             HStack {
@@ -743,7 +756,9 @@ struct UsageFooter: View {
                 Spacer()
                 if let w {
                     Text("\(Int((w.utilization * 100).rounded()))%").font(Theme.bold(Theme.baseSize - 2)).foregroundStyle(color)
-                    Text("· " + resets(w.resetsAt)).font(Theme.font(Theme.baseSize - 3)).foregroundStyle(Theme.faint)
+                    if w.resetsAt > 0 {
+                        Text("· " + resets(w.resetsAt, now: now)).font(Theme.font(Theme.baseSize - 3)).foregroundStyle(Theme.faint)
+                    }
                 } else {
                     Text("—").font(Theme.font(Theme.baseSize - 2)).foregroundStyle(Theme.faint)
                 }
@@ -760,9 +775,8 @@ struct UsageFooter: View {
         }
     }
 
-    private func resets(_ t: Double) -> String {
-        let s = Int(t - Date().timeIntervalSince1970)
-        if s <= 0 { return "resetting" }
+    private func resets(_ t: Double, now: Date) -> String {
+        let s = Int(t - now.timeIntervalSince1970)
         if s < 3600 { return "resets in \(s / 60)m" }
         if s < 86400 { return "resets in \(s / 3600)h \((s % 3600) / 60)m" }
         return "resets in \(s / 86400)d \((s % 86400) / 3600)h"

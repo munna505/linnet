@@ -69,7 +69,8 @@ final class Dictation {
         committed = ""; lastPartial = ""
         phase = .starting
         Self.authorize { [weak self] err in
-            guard let self else { return }
+            // Stopped (or restarted) while the permission prompt was up: don't open the mic.
+            guard let self, self.phase == .starting else { return }
             if let err { self.phase = .error(err); self.clearErrorSoon(); return }
             do { try self.begin() } catch {
                 self.teardown()
@@ -143,7 +144,8 @@ final class Dictation {
 
         task = rec.recognitionTask(with: req) { [weak self] result, error in
             DispatchQueue.main.async {
-                guard let self else { return }
+                // A finished run reports its end late; it must not stop a newer one.
+                guard let self, self.request === req else { return }
                 if let result {
                     self.onText?(self.accumulate(result))
                     self.armSilenceTimer()

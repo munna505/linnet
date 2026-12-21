@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import Observation
+import UniformTypeIdentifiers
 
 struct Attachment: Identifiable, Hashable {
     let id = UUID()
@@ -29,17 +30,24 @@ struct Attachment: Identifiable, Hashable {
             }
         }
         guard let png = target.representation(using: .png, properties: [:]) else { return nil }
+        var data = png, mediaType = "image/png"
+        // The API rejects images over 5 MB of base64; photos blow past that as PNG.
+        if png.count > 3_500_000, let jpeg = target.representation(using: .jpeg, properties: [.compressionFactor: 0.85]), jpeg.count < png.count {
+            data = jpeg; mediaType = "image/jpeg"
+        }
         let thumb: NSImage
         if target !== rep, let cg = target.cgImage {
             thumb = NSImage(cgImage: cg, size: NSSize(width: target.pixelsWide, height: target.pixelsHigh))
         } else {
             thumb = image
         }
-        return Attachment(data: png, mediaType: "image/png", thumbnail: thumb)
+        return Attachment(data: data, mediaType: mediaType, thumbnail: thumb)
     }
 
     static func from(fileURL url: URL) -> Attachment? {
-        guard let img = NSImage(contentsOf: url) else { return nil }
+        // NSImage also opens PDFs (first page only); those should go in as a path, not a picture.
+        guard UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true,
+              let img = NSImage(contentsOf: url) else { return nil }
         return from(image: img)
     }
 }
@@ -80,8 +88,9 @@ final class ToolCall: Identifiable {
 
     static func formatDisplayName(_ name: String) -> String {
         if name.hasPrefix("mcp__") {
-            let parts = name.split(separator: "_", omittingEmptySubsequences: true)
-            return parts.last.map(String.init) ?? name
+            // mcp__<server>__<tool>; tool names contain single underscores (read_page).
+            let parts = name.components(separatedBy: "__")
+            if parts.count >= 3 { return parts[2...].joined(separator: "__") }
         }
         return name
     }
@@ -107,7 +116,7 @@ final class ToolCall: Identifiable {
         case "TodoWrite": return "update todos"
         default:
             if name.hasPrefix("mcp__") { return s("action") ?? s("url") ?? s("query") ?? "" }
-            return input.values.compactMap { $0 as? String }.first.map { String($0.prefix(80)) } ?? ""
+            return input.keys.sorted().lazy.compactMap { input[$0] as? String }.first.map { String($0.prefix(80)) } ?? ""
         }
     }
 
@@ -147,16 +156,19 @@ struct PermissionRequest: Identifiable {
     let input: JSON
     let description: String
     let suggestions: [Any]
+    /// The subagent asking, nil for the main thread.
+    let agentID: String?
     /// Set when the tool is AskUserQuestion: the CLI waits for the picked answers, not a plain allow.
     let questions: [AskQuestion]
     let draft = QuestionDraft()
 
-    init(id: String, toolName: String, input: JSON, description: String, suggestions: [Any]) {
+    init(id: String, toolName: String, input: JSON, description: String, suggestions: [Any], agentID: String? = nil) {
         self.id = id
         self.toolName = toolName
         self.input = input
         self.description = description
         self.suggestions = suggestions
+        self.agentID = agentID
         self.questions = toolName == "AskUserQuestion" ? AskQuestion.parse(input) : []
     }
 
@@ -184,11 +196,12 @@ struct AskQuestion: Identifiable {
     }
 }
 
-/// The user's in-progress picks for an AskUserQuestion card. Lives on the request, so it
-/// survives the transcript re-rendering the card.
+/// In-progress state of a permission/question card. Lives on the request, so it survives the
+/// transcript re-rendering the card and the off-screen height measurement sees it too.
 @Observable final class QuestionDraft {
     var picked: [String: [String]] = [:]   // question -> labels, in pick order
     var other: [String: String] = [:]      // question -> free text
+    var showFullDiff = false
 
     func toggle(_ label: String, in q: AskQuestion) {
         var cur = picked[q.question] ?? []
@@ -266,6 +279,8 @@ struct ModelOption: Identifiable, Hashable, Codable {
 enum PermissionMode: String, CaseIterable, Identifiable {
     case manual, acceptEdits, auto, plan, bypassPermissions
     var id: String { rawValue }
+    /// The CLI reports `manual` as "default".
+    init?(cli s: String) { self.init(rawValue: s == "default" ? "manual" : s) }
     var label: String {
         switch self {
         case .manual: return "Ask first"

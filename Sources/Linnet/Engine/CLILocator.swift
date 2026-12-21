@@ -104,7 +104,7 @@ enum CLILocator {
         p.standardError = FileHandle.nullDevice
         p.standardInput = FileHandle.nullDevice
         do { try p.run() } catch { return [:] }
-        let killer = DispatchWorkItem { if p.isRunning { p.terminate() } }
+        let killer = DispatchWorkItem { if p.isRunning { kill(p.processIdentifier, SIGKILL) } } // interactive zsh ignores SIGTERM
         DispatchQueue.global().asyncAfter(deadline: .now() + 8, execute: killer)
         let raw = out.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()

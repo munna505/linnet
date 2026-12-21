@@ -820,9 +820,8 @@ private struct TranscriptTableView: NSViewRepresentable {
         private var heightCheckScheduled = false
         private var observers: [NSObjectProtocol] = []
         private let sizer = NSHostingController(rootView: AnyView(EmptyView()))
-        private var heightCache: [String: CGFloat] = [:]
-        private var cachedWidthKey: Int = 0
-        private var cachedFontKey: Int = 0
+        /// Lives on the session, so switching back to a session reuses its measured rows.
+        private var heightCache: RowHeightCache { session.rowHeights }
         private let collapsedToolHeight: CGFloat = 38
         private var collapsedThinkingHeight: CGFloat = 18
 
@@ -992,11 +991,6 @@ private struct TranscriptTableView: NSViewRepresentable {
             if widthChanged {
                 lastTableWidth = w
                 tableView.sizeLastColumnToFit()
-                let wKey = Int(w.rounded())
-                if wKey != cachedWidthKey {
-                    heightCache.removeAll()
-                    cachedWidthKey = wKey
-                }
                 if !rows.isEmpty {
                     let wasAtBottom = stickToBottom
                     isProgrammaticScroll = true
@@ -1046,10 +1040,13 @@ private struct TranscriptTableView: NSViewRepresentable {
             lastJumpTick = jumpToBottomTick
 
             if rowIDs.isEmpty || fontChanged || appearanceChanged {
-                if appearanceChanged { heightCache.removeAll() }
+                if appearanceChanged { heightCache.removeAllBuckets() }
                 rows = newRows
                 rowIDs = newIDs
+                let tMeasure = CFAbsoluteTimeGetCurrent()
                 tableView.reloadData()
+                OpenTiming.measureMs = Int((CFAbsoluteTimeGetCurrent() - tMeasure) * 1000)
+                OpenTiming.measuredRows = newRows.count
                 if !loadingHistory && !scrollState.revealed {
                     revealInitial()
                 } else if forceBottom || ((fontChanged || appearanceChanged) && stickToBottom) {
@@ -1178,6 +1175,7 @@ private struct TranscriptTableView: NSViewRepresentable {
                     self.scrollState.atBottom = true
                     self.scrollState.revealed = true
                     self.refreshVisibleCells()
+                    OpenTiming.revealedAt = CFAbsoluteTimeGetCurrent()
                 }
             }
         }
@@ -1243,15 +1241,13 @@ private struct TranscriptTableView: NSViewRepresentable {
         func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
             guard row >= 0, row < rows.count else { return 44 }
             let rawW = tableView.bounds.width > 0 ? tableView.bounds.width : (scrollView?.contentView.bounds.width ?? 800)
+            // A freshly created table passes through tiny widths (100, 10...) before it gets its real
+            // one. Measuring every row there is wasted work that gets redone at the real width, so use
+            // a placeholder until then; the frame-change handler re-asks for every row's height.
+            if rawW < 150 { return 44 }
             let w = max(200, rawW)
-            let wKey = Int(w.rounded())
-            let fKey = Int((lastFontSize * 2).rounded())
-            if wKey != cachedWidthKey || fKey != cachedFontKey {
-                heightCache.removeAll()
-                cachedWidthKey = wKey
-                cachedFontKey = fKey
-                collapsedThinkingHeight = max(18, ceil(lastFontSize + 2))
-            }
+            heightCache.use(width: Int(w.rounded()), font: Int((lastFontSize * 2).rounded()), appearance: lastAppearance.rawValue)
+            collapsedThinkingHeight = max(18, ceil(lastFontSize + 2))
             let entry = rows[row]
             switch entry {
             case .item(let item):
@@ -1503,7 +1499,7 @@ private struct TranscriptTableView: NSViewRepresentable {
                     case .item(let item):
                         guard case .tool = item.kind else { continue } // text/user/notice/thinking are immutable
                         let prefix = rid + ":"
-                        self.heightCache = self.heightCache.filter { !$0.key.hasPrefix(prefix) }
+                        self.heightCache.removeAll { $0.hasPrefix(prefix) }
                     }
                     let currentH = tableView.rect(ofRow: row).height - tableView.intercellSpacing.height
                     let newH = self.tableView(tableView, heightOfRow: row)
@@ -1712,5 +1708,42 @@ struct ThinkingBlock: View {
                     .overlay(alignment: .leading) { Rectangle().fill(Theme.purple.opacity(0.4)).frame(width: 2) }
             }
         }
+    }
+}
+
+/// Measured transcript row heights, kept per (width, font size, appearance) for the last few sizes, so a session
+/// reopened at the same width, or a window toggled between two widths, doesn't re-measure every row.
+final class RowHeightCache {
+    private struct BucketKey: Hashable { let width: Int; let font: Int; let appearance: String }
+    private var buckets: [BucketKey: [String: CGFloat]] = [:]
+    private var recent: [BucketKey] = []   // most recent last
+    private var current = BucketKey(width: 0, font: 0, appearance: "")
+    private let maxBuckets = 3
+
+    func use(width: Int, font: Int, appearance: String) {
+        let key = BucketKey(width: width, font: font, appearance: appearance)
+        guard key != current else { return }
+        current = key
+        recent.removeAll { $0 == key }
+        recent.append(key)
+        if buckets[key] == nil { buckets[key] = [:] }
+        while recent.count > maxBuckets { buckets[recent.removeFirst()] = nil }
+    }
+
+    subscript(key: String) -> CGFloat? {
+        get { buckets[current]?[key] }
+        set { buckets[current, default: [:]][key] = newValue }
+    }
+
+    /// Drops matching rows at every size (their content changed).
+    func removeAll(where match: (String) -> Bool) {
+        for k in buckets.keys { buckets[k] = buckets[k]?.filter { !match($0.key) } }
+    }
+
+    /// Appearance changed: nothing measured before is valid.
+    func removeAllBuckets() {
+        buckets.removeAll()
+        recent.removeAll()
+        current = BucketKey(width: 0, font: 0, appearance: "")
     }
 }

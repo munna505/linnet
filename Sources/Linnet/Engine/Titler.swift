@@ -25,7 +25,7 @@ enum Titler {
         p.environment = cli.environment
         // Neutral folder so no project CLAUDE.md gets pulled in.
         p.currentDirectoryURL = URL(fileURLWithPath: NSTemporaryDirectory())
-        let stdin = Pipe(), stdout = Pipe()
+        let stdin = Pipe.childStdin(), stdout = Pipe()
         p.standardInput = stdin
         p.standardOutput = stdout
         p.standardError = FileHandle.nullDevice

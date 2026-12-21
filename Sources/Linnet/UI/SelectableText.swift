@@ -119,12 +119,54 @@ enum MDAttributed {
     }
 }
 
+enum FileLink {
+    /// Folder of the session in the active window; relative links are relative to it.
+    static var currentFolder: () -> String? = { nil }
+
+    /// The existing file a markdown link points to, or nil for web links and missing files.
+    static func resolve(_ link: String, cwd: String?) -> URL? {
+        let lower = link.lowercased()
+        if ["http:", "https:", "mailto:"].contains(where: lower.hasPrefix) { return nil }
+        var path = link.removingPercentEncoding ?? link
+        if lower.hasPrefix("file://") { path = String(path.dropFirst(7)) }
+        path = (path as NSString).expandingTildeInPath
+        if !path.hasPrefix("/") {
+            guard let cwd, !path.isEmpty else { return nil }
+            path = cwd + "/" + path
+        }
+        // Try as written, then without a :12, :12:5 or #L12 position.
+        let bare = path.replacingOccurrences(of: "(#L?\\d+(-L?\\d+)?|(:\\d+(-\\d+)?){1,2})$", with: "", options: .regularExpression)
+        for p in [path, bare] where FileManager.default.fileExists(atPath: p) {
+            return URL(fileURLWithPath: p).standardizedFileURL
+        }
+        return nil
+    }
+}
+
 /// Read-only, selectable rich text backed by NSTextView (TextKit 1) so selection spans lines and
 /// paragraphs the way it does in any native Mac app.
 struct SelectableText: NSViewRepresentable {
     let text: NSAttributedString
 
     final class TextView: NSTextView {
+        // Inside a SwiftUI hosting view a click selects text without making us first responder, so
+        // ⌘C (routed via the Edit menu to the first responder) went to the composer. Take focus on click.
+        override func mouseDown(with event: NSEvent) {
+            if window?.firstResponder !== self { window?.makeFirstResponder(self) }
+            super.mouseDown(with: event)
+        }
+
+        // Claude links files as [name](src/file.swift:12), which isn't a URL macOS can open. Show the file in
+        // Finder instead (not open it: a linked script or app would run).
+        override func clicked(onLink link: Any, at charIndex: Int) {
+            let raw = (link as? URL)?.relativeString ?? link as? String ?? ""
+            if let file = FileLink.resolve(raw, cwd: FileLink.currentFolder()) {
+                NSWorkspace.shared.activateFileViewerSelecting([file])
+            } else {
+                super.clicked(onLink: link, at: charIndex)
+            }
+        }
+
         // Drop the selection when focus moves elsewhere so stale highlights don't pile up across messages.
         override func resignFirstResponder() -> Bool {
             setSelectedRange(NSRange(location: selectedRange().location, length: 0))
